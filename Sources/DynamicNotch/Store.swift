@@ -72,6 +72,14 @@ struct Config: Codable, Equatable {
     var lyrics = false
     /// The browser for saved sites. Empty means the one macOS uses.
     var browser = "com.brave.Browser"
+    /// Banners of other apps come out of the notch. Off until the person wants it, since their words are read for that.
+    var messages = false
+    /// Only says which app it is.
+    var messagesPrivate = false
+    /// Newer versions from GitHub are installed by themselves.
+    var autoUpdate = true
+    /// The version that ran last, to say when it has changed.
+    var ran = ""
     /// Agent messages the person put away.
     var put: [String] = []
     var hidden: [Tab] = []
@@ -85,7 +93,7 @@ struct Config: Codable, Equatable {
         func get<T: Decodable>(_ k: CodingKeys, _ v: inout T) { if let x = try? c.decode(T.self, forKey: k) { v = x } }
         get(.surface, &surface); get(.clock24, &clock24); get(.sites, &sites); get(.todos, &todos); get(.snippets, &snippets)
         get(.clips, &clips); get(.shelf, &shelf); get(.apps, &apps); get(.reminders, &reminders); get(.city, &city); get(.world, &world)
-        get(.keepClips, &keepClips); get(.wings, &wings); get(.autoShelf, &autoShelf); get(.news, &news); get(.lyrics, &lyrics); get(.put, &put); get(.browser, &browser); get(.beat, &beat); get(.hidden, &hidden); get(.welcomed, &welcomed); get(.tab, &tab)
+        get(.keepClips, &keepClips); get(.wings, &wings); get(.autoShelf, &autoShelf); get(.news, &news); get(.lyrics, &lyrics); get(.put, &put); get(.browser, &browser); get(.beat, &beat); get(.autoUpdate, &autoUpdate); get(.messages, &messages); get(.messagesPrivate, &messagesPrivate); get(.ran, &ran); get(.hidden, &hidden); get(.welcomed, &welcomed); get(.tab, &tab)
     }
 }
 

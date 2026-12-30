@@ -18,6 +18,8 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(MediaKey.decode(data1: 0x030B00)?.key, .brightnessDown)
         XCTAssertEqual(MediaKey.decode(data1: 0x030B00)?.down, false)
         XCTAssertNil(MediaKey.decode(data1: 0x100A00), "play is not ours")
+        XCTAssertEqual(MediaKey.decode(data1: 0x110A00)?.key, .next)
+        XCTAssertTrue(MediaKey.decode(data1: 0x130A00)?.key.isForward == true && MediaKey.next.isSkip && !MediaKey.mute.isSkip)
         XCTAssertEqual(MediaKey.decode(keyCode: 144), .brightnessUp)
         XCTAssertNil(MediaKey.decode(keyCode: 0))
     }
@@ -211,6 +213,7 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(pick("Dheera Malayalam", [hit("Dheera", "ధీర ధీర", 200)]), "not another language than the one named")
         XCTAssertNil(pick("Malare", [hit("Quite Another", "x", 200)]))
         XCTAssertNil(pick("Malare", [hit("Malare", "x", 300)]))
+        XCTAssertNil(pick("Malare | Premam", [hit("Malar", "x", 300)]))
         XCTAssertEqual(SongSearch(raw: "Malare Full Video Song | Premam | HD", title: "Malare", artist: "Wunderbar Studios").asks, ["Malare Premam"])
     }
     func testContent() {
@@ -248,6 +251,28 @@ final class CoreTests: XCTestCase {
         var long = hit("Anirudh", "", "second name", 200); long["trackName"] = "Hukum - Thalaivar Alappara"
         XCTAssertEqual(s.choose([long], length: 200).timed.first?.text, "second name")
         XCTAssertTrue(s.choose([hit("Somebody", "Else", "wrong", 206)], length: 200).timed.isEmpty, "only the name fits")
+    }
+    func testNamesBySound() {
+        for (a, b) in [("Pramadhavanam", "Pramadavanam"), ("Harimuraleeravam", "Harimuraliravam"), ("Pon Veene", "Ponveene"), ("Anuraaga", "Anuraga Vilochananayi"), ("Thaarapadame", "Tharapadhame")] { XCTAssertTrue(sameName(a, b) >= 0.7, "\(a), \(b)") }
+        for (a, b) in [("Malare", "Mazhaye"), ("Darshana", "Kesariya"), ("Uyire", "Uyirin Uyire"), ("Hukum", "Hukum Reloaded Again And Again")] { XCTAssertTrue(sameName(a, b) < 0.75, "\(a), \(b)") }
+        func hit(_ n: String, _ who: String, _ album: String, _ w: String, _ d: Double) -> [String: Any] { ["trackName": n, "artistName": who, "albumName": album, "duration": d, "syncedLyrics": "[00:01]" + w] }
+        // The clip from the film is a minute shorter than the song.
+        var s = SongSearch(raw: "Thakilu Pukilu Video Song | 4K Remastered | Ravanaprabhu | Mohanlal | MG Sreekumar", title: "Thakilu Pukilu", artist: "Matinee Now")
+        var r = s.choose([hit("Thakilu Pukilu", "M. G. Sreekumar", "", "yes", 342)], length: 285)
+        XCTAssertEqual(r.timed.first?.text, "yes"); XCTAssertTrue(r.loose)
+        // The film stands first.
+        s = SongSearch(raw: "Ennu Ninte Moideen | Kannondu Chollanu Official Video Song HD", title: "Ennu Ninte Moideen", artist: "Satyam Audios")
+        r = s.choose([hit("Mukkathe Penne", "Gopi Sundar", "Ennu Ninte Moideen", "other song", 230), hit("Kannondu Chollanu", "Shreya Ghoshal", "Ennu Ninte Moideen", "yes", 250)], length: 230)
+        XCTAssertEqual(r.timed.first?.text, "yes")
+    }
+    func testNewer() {
+        for (a, b) in [("0.2.0", "0.1.9"), ("0.10", "0.9.5"), ("1.0", "0.99"), ("0.2.0.1", "0.2")] { XCTAssertTrue(isNewer(a, than: b), a) }
+        for (a, b) in [("0.2.0", "0.2.0"), ("0.2", "0.2.0"), ("0.1.9", "0.2"), ("0.3-beta", "0.2"), ("", "0.2"), ("-1", "0")] { XCTAssertFalse(isNewer(a, than: b), a) }
+    }
+    func testNoticeApp() {
+        XCTAssertEqual(noticeApp("Script Editor, Notch test, Subtitle here, Text", title: "Notch test"), "Script Editor")
+        XCTAssertEqual(noticeApp("Mail, Hello, there, Text", title: "Hello, there"), "Mail")
+        XCTAssertEqual(noticeApp("Messages", title: ""), "Messages")
     }
     func testCaptures() {
         XCTAssertTrue(isCapture("Screenshot 2026-12-30 at 10.00.00.png", own: nil))

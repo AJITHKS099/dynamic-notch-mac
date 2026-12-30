@@ -21,6 +21,11 @@ import SwiftUI
         i.begin()
         wait(1)
         print(m.details)
+        // The song that is really open on this Mac, all the way through.
+        if let n = m.media.now {
+            for _ in 0..<120 where m.media.lines.isEmpty && m.media.plain.isEmpty && m.media.search != "No lyrics found" { wait(0.1) }
+            print("Open now: \(n.title) by \(n.artist), \(Int(n.duration)) s: \(m.media.lines.count) timed lines, \(m.media.plain.count) letters without times, loose \(m.media.loose), \(m.media.search)")
+        } else { print("Open now: nothing") }
         check(i.panel.isVisible && i.panel.level.rawValue > 25, "the window is up, above the menu bar")
         check(abs(i.panel.frame.maxY - m.place.screen.maxY) < 0.5 && abs(i.panel.frame.midX - m.place.notchRect.midX) < 0.5, "it sits on the notch")
         check(m.body == m.rest && i.panel.ignoresMouseEvents, "at rest it has the notch's size and lets clicks through")
@@ -71,6 +76,17 @@ import SwiftUI
             post(0, true); post(0, false); post(1, true); post(1, false)
             wait(0.6)
             check(got == [.volumeUp, .volumeDown], "volume keys are caught: \(got)")
+            // Next and previous stay with macOS unless the player turns them away. Nothing is really skipped here.
+            let playing = m.media.now
+            (got, k.takes, k.onKey) = ([], takes, { x, _ in got.append(x) })
+            m.media.now = Media.Now(title: "x", duration: 100, playing: true, next: false, previous: true)
+            check(k.takes(.next) && k.takes(.fast) && !k.takes(.previous), "a single video needs help with next only")
+            post(17, true); post(17, false)
+            wait(0.4)
+            check(got == [.next], "the next key is caught then: \(got)")
+            m.media.now?.next = true
+            check(!k.takes(.next) && !k.takes(.rewind), "a playlist gets the keys itself")
+            m.media.now = playing
             (k.onKey, k.takes) = (old, takes)
             // The same kind of event that three fingers on a trackpad cause.
             if let e = CGEvent(source: nil) {
@@ -87,6 +103,36 @@ import SwiftUI
         } else { print("SKIP no accessibility permission here, so keys are not caught") }
 
         m.tab = .controls
+        if m.allowed {
+            m.config.messages = true
+            wait(1.5)
+            func post(_ t: String) { let p = Process(); (p.executableURL, p.arguments) = (URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", "display notification \"Only a check\" with title \"\(t)\""]); try? p.run() }
+            post("Trial of the notch")
+            for _ in 0..<40 where m.notice == nil { wait(0.1) }
+            if m.notice == nil { print("SKIP no banner came, perhaps because of Do Not Disturb") } else {
+                check(m.notice?.text == "Trial of the notch" && m.notice?.detail == "Only a check", "a notification comes out of the notch")
+                wait(0.3)
+                let far = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []).filter { ($0["kCGWindowOwnerName"] as? String)?.contains("Notification") == true && $0["kCGWindowLayer"] as? Int ?? 0 > 0 }.compactMap { ($0["kCGWindowBounds"] as? [String: Double])?["X"] }
+                check(!far.isEmpty && far.allSatisfy { $0 >= m.place.screen.maxX }, "and macOS' own banner is out of sight: \(far)")
+                wait(7)
+                // Broken on purpose, in the two ways that a new macOS or a fault here could bring.
+                func atHome() -> Bool { (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []).contains { ($0["kCGWindowOwnerName"] as? String)?.contains("Notification") == true && $0["kCGWindowLayer"] as? Int ?? 0 > 0 && ($0["kCGWindowBounds"] as? [String: Double])?["X"] == 0 } }
+                for (how, what) in [(NoticeWatch.Pretend.unreadable, "cannot be read"), (.deaf, "is not shown by the notch")] {
+                    i.notices.pretend = how
+                    post("Broken on purpose")
+                    wait(2.2)
+                    check(atHome() && m.notice == nil, "a message that \(what) stays with macOS")
+                    wait(6)
+                }
+                check(!i.notices.gaveUp, "two faults are not the end")
+                post("Broken on purpose, again"); wait(2.2)
+                check(i.notices.gaveUp && atHome(), "after three it leaves banners to macOS")
+                i.notices.pretend = .nothing
+                wait(6)
+            }
+            m.config.messages = false
+            wait(1.2)
+        }
         i.setOpen(true)
         i.mouse = { CGPoint(x: m.place.screen.midX, y: m.place.screen.maxY - 60) }
         wait(0.8)
@@ -256,6 +302,12 @@ import SwiftUI
         m.shelve(a); m.shelve(z0); m.shelve(a)
         check(m.config.shelf == [a, z0], "the shelf keeps the newest first and nothing twice")
 
+        if Login.target == nil {
+            try? Login.set(true)
+            check(Login.target == Bundle.main.bundlePath, "it can be set to start with the Mac")
+            try? Login.set(false)
+            check(!Login.on, "and not to")
+        } else { print("Starts with the Mac: \(Login.target!)") }
         m.config.todos = [Todo(text: "x")]
         m.saveNow()
         check(Store.load() == m.config, "settings survive a restart")
@@ -316,7 +368,10 @@ import SwiftUI
         m.hud = Hud(kind: .volume, level: 0.4, muted: true); shot("03-muted")
         m.hud = Hud(kind: .brightness, level: 1); shot("04-brightness")
         for (n, h) in [("focus", Hud(kind: .focus, text: "On")), ("charging", Hud(kind: .power, level: 0.64)), ("headphones", Hud(kind: .headphones, level: 0.8)), ("connected", Hud(kind: .headphones, text: "Connected")), ("mic", Hud(kind: .mic, muted: true, text: "Off")), ("unplugged", Hud(kind: .power, muted: true, text: "Unplugged"))] { m.hud = h; shot("20-" + n) }
-        m.hud = nil; m.notice = "Call mum"; shot("05-notice"); m.notice = nil
+        m.hud = nil; m.notice = Notice(text: "Call mum"); shot("05-notice"); m.notice = nil
+        let mail = NSWorkspace.shared.icon(forFile: "/System/Applications/Messages.app")
+        m.notice = Notice(text: "Anna", detail: "Are you coming tonight?", icon: mail); shot("24-message")
+        m.notice = Notice(text: "Anna", detail: "Are you coming tonight? We are at the place by the river from eight, and there is a seat for you.", icon: mail); shot("25-message-long"); m.notice = nil
         let art = NSImage(size: CGSize(width: 200, height: 200), flipped: false) { r in NSGradient(colors: [.systemPurple, .systemPink, .systemOrange])!.draw(in: r, angle: 90); return true }
         (m.media.art, m.media.tint) = (art, Media.tint(art))
         m.media.now = Media.Now(title: "Neon Harbor", artist: "Kavi Rao", duration: 212, elapsed: 102, at: Date(), playing: true)
@@ -328,7 +383,7 @@ import SwiftUI
         m.media.lines = [LyricLine(at: 100, text: "Don't let him in, don't let him in, don't, don't let him in tonight, my love"), LyricLine(at: 108, text: "Next")]
         for (n, at) in [("a", 100.0), ("b", 103.0), ("c", 106.0)] { m.media.now?.elapsed = at; m.media.now?.at = Date(); shot("50-sung-" + n, after: 0.4) }
         m.media.now?.elapsed = 102; m.media.now?.at = Date(); m.config.lyrics = false
-        m.widgets.timerEnd = Date().addingTimeInterval(299); shot("08-song-timer"); m.media.now?.playing = false; shot("09-timer"); m.widgets.timerEnd = nil
+        m.widgets.timerEnd = Date().addingTimeInterval(299); let e = m.widgets.timerEnd; m.widgets.timerEnd = nil; m.notice = Notice(text: "Claude has finished: Fix the tax rounding"); shot("22-notice-with-song"); m.notice = nil; m.widgets.timerEnd = e; shot("08-song-timer"); m.media.now?.playing = false; shot("09-timer"); m.widgets.timerEnd = nil
         m.media.lines = parseLRC("[01:30]City lights are humming low\n[01:41]This is the line being sung right now\n[01:55]A much longer sample line that keeps going\n[02:05]And one more")
         m.agents.all = [Agent(id: "1", kind: .claude, mood: .needs, title: "Fix tax rounding at checkout", project: "storefront", detail: "Allow Bash?", since: Date().addingTimeInterval(-70), pid: nil), Agent(id: "2", kind: .codex, mood: .works, title: "Codex", project: "site", detail: "Editing files", since: Date().addingTimeInterval(-260), pid: nil), Agent(id: "3", kind: .antigravity, mood: .done, title: "Antigravity", project: "", detail: "Finished", since: Date(), pid: nil)]
         m.config.shelf = ["Sunset over sea.png", "Invoice.pdf", "Brand kit.zip", "Notes.txt"].map { dir.appendingPathComponent($0) }
@@ -342,19 +397,26 @@ import SwiftUI
         m.tab = .music
         wait(0.6)
         for y in [174.0, 194, 212] {
-            m.media.now?.elapsed = 102
+            // While it plays, when the lines are drawn again and again.
+            m.media.now?.elapsed = 102; m.media.now?.at = Date(); m.media.now?.playing = true
+            wait(0.5)
             for k in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 if let e = NSEvent.mouseEvent(with: k, location: CGPoint(x: 240, y: 430 - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: i.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { i.panel.sendEvent(e) }
-                wait(0.1)
+                wait(0.25)
             }
             print("A click at \(Int(y)) goes to \(m.media.now?.elapsed ?? -1)")
         }
+        m.media.now?.playing = false
         shot("16-after-click")
+        do { let l = m.media.lines; (m.media.lines, m.media.plain) = ([], "Some words without times\nand a second line"); shot("21-plain"); (m.media.lines, m.media.plain) = (l, "") }
         m.media.syncs.add(Sync(song: "x|y|1", title: "Malare", artist: "Vijay Yesudas", shift: 8.4, lines: []))
         m.media.syncs.add(Sync(song: "x|y|2", title: "Kesariya", artist: "Arijit Singh", shift: -1.2, lines: []))
         let log = ImageRenderer(content: SyncLog(media: m.media, syncs: m.media.syncs, shown: true).buttonStyle(.plain).foregroundStyle(.white).padding(14).frame(width: 500).background(.black))
         log.scale = 2
         if let t = log.nsImage?.tiffRepresentation, let p = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) { try? p.write(to: dir.appendingPathComponent("19-sync-log.png")) }
+        let up = ImageRenderer(content: UpdateRow(model: m, updater: m.updater).buttonStyle(.plain).foregroundStyle(.white).padding(14).frame(width: 500).background(.black).environment(\.colorScheme, .dark))
+        up.scale = 2
+        if let t = up.nsImage?.tiffRepresentation, let p = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) { try? p.write(to: dir.appendingPathComponent("23-updates.png")) }
         m.media.syncing = true; shot("17-syncing"); m.media.syncing = false; m.media.loose = true; shot("18-loose"); m.media.loose = false
         m.tab = .music; wait(0.4); WidgetsPage.first = 1; m.tab = .widgets; shot("15-stats"); WidgetsPage.first = 0
         m.hud = Hud(kind: .volume, level: 0.3); shot("11-volume-while-open"); m.hud = nil

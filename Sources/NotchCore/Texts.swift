@@ -352,6 +352,18 @@ public func fromAirDrop(_ quarantine: String) -> Bool {
     let p = quarantine.split(separator: ";", omittingEmptySubsequences: false)
     return p.count > 2 && p[2] == "sharingd"
 }
+/// The app behind a banner. Its description is "App, title, subtitle, text".
+public func noticeApp(_ about: String, title: String) -> String {
+    if !title.isEmpty, let r = about.range(of: ", " + title) { return String(about[..<r.lowerBound]) }
+    return about.components(separatedBy: ", ").first ?? ""
+}
+/// Whether one version comes after another: "0.10" after "0.9". Anything that is not plain numbers never does.
+public func isNewer(_ a: String, than b: String) -> Bool {
+    func n(_ s: String) -> [Int]? { let p = s.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }; return p.contains { $0 == nil || $0! < 0 } ? nil : p.map { $0! } }
+    guard let x = n(a), let y = n(b) else { return false }
+    for i in 0..<max(x.count, y.count) { let (p, q) = (i < x.count ? x[i] : 0, i < y.count ? y[i] : 0); if p != q { return p > q } }
+    return false
+}
 /// How far a turn of the wheel or two fingers move a slider. Up and right are more, whichever way scrolling is set.
 public func scrollStep(dx: Double, dy: Double, precise: Bool, inverted: Bool) -> Double {
     let up = inverted ? -dy : dy, right = inverted ? dx : -dx

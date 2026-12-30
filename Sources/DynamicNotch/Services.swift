@@ -13,7 +13,11 @@ import SwiftUI
         var next = true, previous = true
         func position(_ t: Date) -> Double { (elapsed + (playing ? t.timeIntervalSince(at) : 0)).clamped(0, max(duration, 0.01)) }
     }
-    @Published var now: Now?
+    @Published var now: Now? { didSet { Self.lock.lock(); Self.stuck = now.map { ($0.duration > 0 && !$0.next, $0.duration > 0 && !$0.previous) } ?? (false, false); Self.lock.unlock() } }
+    nonisolated(unsafe) private static var stuck = (next: false, previous: false)
+    nonisolated private static let lock = NSLock()
+    /// Whether the player turns this key away, so that the app has to help. Asked on the key thread.
+    nonisolated static func helps(_ forward: Bool) -> Bool { lock.lock(); defer { lock.unlock() }; return forward ? stuck.next : stuck.previous }
     @Published var art: NSImage?
     @Published var tint = Color(red: 0.93, green: 0.35, blue: 0.5)
     @Published var lines: [LyricLine] = []
@@ -151,20 +155,20 @@ import SwiftUI
     }
     static func lyrics(_ s: SongSearch, _ length: Double) async throws -> (timed: [LyricLine], plain: String, loose: Bool) {
         // All at once, since the site takes its time. One answer is enough to go on.
-        let found = await withTaskGroup(of: [[String: Any]]?.self) { g in
-            for q in s.asks { g.addTask { try? await ask(["q": q]) } }
-            var all: [[[String: Any]]] = []
-            for await r in g { if let r { all.append(r) } }
-            return all
+        func all(_ asks: [String]) async -> [[String: Any]]? {
+            await withTaskGroup(of: [[String: Any]]?.self) { g in
+                for q in asks { g.addTask { try? await ask(["q": q]) } }
+                var out: [[String: Any]]?
+                for await r in g { if let r { out = (out ?? []) + r } }
+                return out
+            }
         }
-        let r = s.choose(found.flatMap { $0 }, length: length)
-        guard r.timed.isEmpty, !s.asks.contains(s.alone) else {
-            if found.isEmpty { throw URLError(.cannotLoadFromNetwork) }
-            return r
-        }
-        // Nobody noted the film or the singer. Then the name alone, for a recording that fits.
-        let more = try await ask(["q": s.alone])
-        return s.choose(found.flatMap { $0 } + more, length: length)
+        let found = await all(s.asks), r = s.choose(found ?? [], length: length)
+        if !r.timed.isEmpty { return r }
+        // Spelled differently there, perhaps. The film's other songs show it.
+        let more = await all(s.wider)
+        if found == nil, more == nil { throw URLError(.cannotLoadFromNetwork) }
+        return s.choose((found ?? []) + (more ?? []), length: length)
     }
     static func tint(_ i: NSImage) -> Color {
         guard let t = i.tiffRepresentation, let c = CIImage(data: t) else { return .pink }

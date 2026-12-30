@@ -1,0 +1,37 @@
+# Push a tag such as v0.2.1 and this builds, signs and publishes it. Running copies fetch it within a day.
+# Needs the repository secret SIGNING: the output of   tar czf - .signing | base64
+# Without the same certificate as before, running copies turn the release away.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag has to match VERSION
+        run: test "v$(cat VERSION)" = "$GITHUB_REF_NAME"
+      - name: Certificate
+        env:
+          SIGNING: ${{ secrets.SIGNING }}
+        run: |
+          test -n "$SIGNING" || { echo "The secret SIGNING is missing"; exit 1; }
+          echo "$SIGNING" | base64 --decode | tar xzf -
+      - name: Build
+        run: bash build.sh
+      - name: Tests
+        run: swift test 2>&1 | tail -30
+        shell: bash -eo pipefail {0}
+      - name: Signed with the certificate
+        run: codesign -d -r- "build/Dynamic Notch.app" 2>&1 | grep "certificate leaf"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" build/Dynamic-Notch-Mac.zip --title "Dynamic Notch ${GITHUB_REF_NAME#v}" --generate-notes
+      - name: Away with the certificate
+        if: always()
+        run: rm -rf .signing

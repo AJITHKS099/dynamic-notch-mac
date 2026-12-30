@@ -37,6 +37,10 @@ public extension Comparable {
 
 public enum MediaKey: Int {
     case volumeUp = 0, volumeDown = 1, brightnessUp = 2, brightnessDown = 3, mute = 7
+    /// Keyboards send one pair or the other.
+    case next = 17, previous = 18, fast = 19, rewind = 20
+    public var isSkip: Bool { rawValue >= 17 }
+    public var isForward: Bool { self == .next || self == .fast }
     public var isVolume: Bool { self == .volumeUp || self == .volumeDown || self == .mute }
 
     /// The key inside the data of a system event, and whether it goes down.

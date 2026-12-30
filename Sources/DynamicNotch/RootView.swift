@@ -51,13 +51,17 @@ struct RootView: View {
                     .transition(.opacity.combined(with: .offset(y: -12)))
                 } else if let h = model.hud {
                     HudView(hud: h, notch: n, wing: model.place.wing).transition(.outOfNotch)
-                } else if let t = model.notice {
-                    Text(t).font(.system(size: 13, weight: .medium)).lineLimit(1).padding(.horizontal, 18)
-                        .frame(height: 38).padding(.top, n.height).transition(.opacity)
-                } else if model.side > 0 {
+                } else if model.notice != nil || model.side > 0 {
+                    // One view for both, so that the cover and the wave stay where they are when a message comes.
                     VStack(spacing: 0) {
-                        Wings(model: model, media: media, w: w)
-                        if model.singing, let now = media.now {
+                        if model.side > 0 {
+                            // With a message as wide as without it, or they would move out to its edges.
+                            Wings(model: model, media: media, w: w).frame(width: model.notice == nil ? nil : model.place.resting(left: model.sides.left, right: model.sides.right).width)
+                                .offset(x: model.notice == nil ? 0 : (model.sides.right - model.sides.left) / 2)
+                        } else { Color.clear.frame(height: n.height) }
+                        if let t = model.notice {
+                            NoticeView(notice: t).frame(height: t.height).transition(.opacity)
+                        } else if model.singing, let now = media.now {
                             TimelineView(.periodic(from: .now, by: 0.25)) { t in
                                 Sung(lines: media.lines, i: media.lines.lastIndex { $0.at <= now.position(t.date) + 0.2 }, now: now, size: 11, weight: .medium, room: s.width - 28)
                                     .foregroundStyle(media.tint)
@@ -86,6 +90,22 @@ extension AnyTransition {
     /// What stands beside the notch hangs on the edges of the black shape, so it comes out from behind the notch
     /// and goes back there with them. Only the end needs a fade.
     static var outOfNotch: AnyTransition { .asymmetric(insertion: .identity, removal: .opacity) }
+}
+
+struct NoticeView: View {
+    let notice: Notice
+    var body: some View {
+        if notice.detail.isEmpty, notice.icon == nil { Text(notice.text).font(.system(size: 13, weight: .medium)).lineLimit(1).padding(.horizontal, 18) } else {
+            HStack(spacing: 10) {
+                if let i = notice.icon { Image(nsImage: i).resizable().interpolation(.high).frame(width: 28, height: 28) }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(notice.text).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    if !notice.detail.isEmpty { Text(notice.detail).font(.system(size: 11)).foregroundStyle(.white.opacity(0.75)).lineLimit(2).multilineTextAlignment(.leading) }
+                }
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 15)
+        }
+    }
 }
 
 /// Left of the notch what it is, right of it how much.

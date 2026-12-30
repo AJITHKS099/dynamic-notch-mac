@@ -34,6 +34,18 @@ struct Hud: Equatable {
     }
 }
 
+/// What slides out below the closed notch.
+struct Notice: Equatable {
+    var text: String
+    var detail = ""
+    var icon: NSImage?
+    /// The words of a longer message take two lines.
+    var height: CGFloat {
+        if detail.isEmpty { return 38 }
+        return (detail as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width > 262 ? 62 : 48
+    }
+}
+
 @MainActor final class Model: ObservableObject {
     @Published var place: NotchPlace
     @Published var open = false
@@ -45,9 +57,9 @@ struct Hud: Equatable {
     @Published var config: Config { didSet { if config != oldValue { saveSoon() } } }
     @Published var allowed = false
     /// A line that slides out below the closed notch, such as a reminder.
-    @Published var notice: String?
+    @Published var notice: Notice?
     @Published var dim = 0.0 { didSet { if !sample { Brightness.dim(dim) } } }
-    let media = Media(), clips: Clips, widgets = Widgets(), agents = AgentWatch(), phone = Phone(), calls = Calls()
+    let media = Media(), clips: Clips, widgets = Widgets(), agents = AgentWatch(), phone = Phone(), calls = Calls(), updater = Updater()
     /// Made-up contents for pictures: nothing may touch the Mac then.
     let sample: Bool
     /// Keeps the panel open, such as while a file dialog is up.
@@ -76,7 +88,7 @@ struct Hud: Equatable {
     var body: CGSize {
         if open { return CGSize(width: Self.panel.width, height: place.notch.height + (settings ? Self.panel.height : height(tab))) }
         if hud != nil { return place.wide }
-        if notice != nil { return CGSize(width: max(place.wide.width, 340), height: place.notch.height + 38) }
+        if let n = notice { return CGSize(width: max(place.wide.width, 340), height: place.notch.height + n.height) }
         return rest
     }
     /// Free room beside the notch in the menu bar, once known.

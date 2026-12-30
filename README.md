@@ -7,6 +7,8 @@ A dynamic island that lives behind the MacBook's own notch. macOS 14 or newer, A
 - The lyrics below the closed notch fold away while text or icons are behind them. For that it looks at that thin strip of the screen, if you allow Screen Recording. The picture is measured and thrown away at once.
 - Lyrics in many languages: Malayalam in its own script, Hindi, Tamil and other Indian languages in English letters.
 - New screenshots land in its clipboard tab, screen recordings and AirDrop files on its shelf. Cards can be dragged into other apps.
+- Next and previous, on the page and on the keyboard, also work for single videos in a browser: next goes to the end, where autoplay goes on, and previous back to the start.
+- If you like, notifications of other apps come out of it instead of the corner.
 - It follows Claude Code, Codex and Antigravity, and says when one finishes or needs you.
 - It vanishes the moment you change desktops, and returns when the new one has settled.
 - Rest the mouse on the notch and it drops down.
@@ -15,12 +17,16 @@ The Windows version is a separate project: https://github.com/AJITHKS099/dynamic
 
 ## Privacy
 
-It needs **Accessibility** permission to catch the volume and brightness keys. macOS then shows it every key press. It acts only on volume, brightness, Control with an arrow, Mission Control and Control-Option-M, and neither stores nor sends any of them.
-The song's title, its artist and whatever else the title names, such as the film or the singers, go to lrclib.net for lyrics, and the city you type goes to open-meteo.com for weather. The sites you save are visited once for their icons, without cookies. Nothing else leaves the Mac.
+It needs **Accessibility** permission to catch the volume and brightness keys. macOS then shows it every key press. It acts only on volume, brightness, next and previous, Control with an arrow, Mission Control and Control-Option-M, and neither stores nor sends any of them.
+The song's title, its artist and whatever else the title names, such as the film or the singers, go to lrclib.net for lyrics, and the city you type goes to open-meteo.com for weather. The sites you save are visited once for their icons, without cookies. With "Messages from other apps" on, it reads the words of each banner through Accessibility, shows them and forgets them. Once a day the app asks GitHub for the newest version, without anything about you; Settings can switch that off. Nothing else leaves the Mac.
 
 ## Build
 
 `bash build.sh` on a Mac with Xcode. The app lands in `build/`.
+
+## Updates
+
+The app installs new releases by itself, while nobody uses the Mac. It takes only those signed with the certificate of the copy that runs. To publish one, raise `VERSION` and push a tag of the same number, such as `v0.2.1`; [release.yml](.github/workflows/release.yml) says which secret that needs.
 
 ## Licence
 

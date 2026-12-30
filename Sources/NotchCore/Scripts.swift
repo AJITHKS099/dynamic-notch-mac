@@ -159,29 +159,28 @@ private func tamil(_ w: [Unicode.Scalar]) -> String {
 /// What to look for, from a title such as "Malare Full Video Song | Premam | Nivin Pauly | HD".
 public struct SongSearch: Equatable {
     public var asks: [String] = []
-    /// The name by itself, for when nothing else was found.
-    public var alone = ""
-    /// What the title tells besides the song: film, singers, actors, composer, each in its words.
-    var facts: [Set<String>] = []
-    /// Words that stand in the title, for telling the right song from others.
-    var words: Set<String> = []
-    /// Those of the song's own name.
-    var own0: Set<String> = []
+    /// Wider questions, for when those find nothing: the name alone, the film alone, the first word.
+    public var wider: [String] = []
+    /// Parts of the title that can be the song. The likeliest comes first.
+    var names: [String] = []
+    /// What the title tells besides the song: film, singers, actors, composer, such as "MG Sreekumar".
+    var facts: [String] = []
     /// The language the title names. Others are then out of the question.
     var hint: Script?
     /// The one its publisher mostly works in, which only weighs.
     var likely: Script?
 
+    var raw = ""
+
     public init(raw: String, title: String, artist: String) {
         let all = raw.lowercased()
+        self.raw = all
         let named = [("malayalam", Script.malayalam), ("മലയാള", .malayalam), ("tamil", .tamil), ("telugu", .telugu), ("kannada", .kannada), ("hindi", .devanagari), ("punjabi", .gurmukhi)].filter { all.contains($0.0) }.map(\.1)
         if let n = named.first, named.allSatisfy({ $0 == n }) { hint = n }
         let who = all + " " + artist.lowercased()
         likely = [("sun tv", Script.tamil), ("sun pictures", .tamil), ("aditya music", .telugu), ("geetha arts", .telugu), ("t-series", .devanagari), ("zee music", .devanagari), ("yrf", .devanagari), ("saregama", .devanagari), ("tips official", .devanagari)].first { who.contains($0.0) }?.1
         let parts = raw.replacingOccurrences(of: "^\\(\\d+\\)\\s*", with: "", options: .regularExpression).components(separatedBy: CharacterSet(charactersIn: "|｜")).map(Self.bare).filter { !$0.isEmpty }
         let song = Self.bare(title).isEmpty ? title : Self.bare(title)
-        own0 = Set(SongSearch.split(song))
-        words = Set(SongSearch.split(raw) + SongSearch.split(title))
         // A label is no artist.
         let label = artist.range(of: "(?i)music|studio|records|\\btv\\b|cinema|audios|series|official|films?\\b|pictures|entertainment|saregama|arts\\b|sounds?\\b|channel", options: .regularExpression) != nil
         // Film, singers, actors, composer: whatever stands behind the bars, beside the dash or in "From ...".
@@ -192,8 +191,7 @@ public struct SongSearch: Equatable {
         for h in (raw.components(separatedBy: CharacterSet(charactersIn: "|｜")).first ?? "").components(separatedBy: " - ") { others.append(Self.bare(h)) }
         if !artist.isEmpty, !label { others += [Self.bare(artist)] + artist.components(separatedBy: CharacterSet(charactersIn: ",&•")).map(Self.bare) }
         for o in others {
-            let w = Set(Self.split(o)).subtracting(own0).filter { $0.count > 1 }
-            if !w.isEmpty, !facts.contains(w) { facts.append(w) }
+            if sound(o).count > 2, sound(o) != sound(song), !facts.contains(o) { facts.append(o) }
         }
         var tries = [parts.first.flatMap { Self.split($0).count > Self.split(song).count ? $0 : nil } ?? ""]
         if !artist.isEmpty, !label { tries.append("\(song) \(artist)") }
@@ -202,13 +200,17 @@ public struct SongSearch: Equatable {
         // Publishers put out one song in several languages.
         if hint == nil, let l = likely, let n = [Script.tamil: "Tamil", .telugu: "Telugu", .devanagari: "Hindi"][l] { tries.insert("\(song) \(n)", at: min(2, tries.count)) }
         for a in tries where !a.isEmpty && !asks.contains(a) && asks.count < 5 { asks.append(a) }
-        alone = song
         if asks.isEmpty { asks = [song] }
+        // Some put the film first: "Ennu Ninte Moideen | Kannondu Chollanu". So any part may be the song.
+        for n in [song] + raw.components(separatedBy: CharacterSet(charactersIn: "|｜")).flatMap({ $0.components(separatedBy: " - ") }).map(Self.bare) where sound(n).count > 2 && !names.contains(n) && !(label && n == Self.bare(artist)) { names.append(n) }
+        var wide = [song] + parts.dropFirst().prefix(2)
+        if let w = Self.split(song).first, w.count > 5 { wide.append(w) }
+        for w in wide where !w.isEmpty && !asks.contains(w) && !wider.contains(w) { wider.append(w) }
     }
     /// Without what only describes the video.
     static func bare(_ s: String) -> String {
         var t = plain(s).replacingOccurrences(of: "[\\(\\[][^\\)\\]]*[\\)\\]]", with: " ", options: .regularExpression)
-        t = t.replacingOccurrences(of: "(?i)\\b(full|official|lyrical|lyrics?|video|audio|songs?|music|hd|uhd|4k|8k|5\\.1|mv|visuali[sz]er|remastered|promo|teaser|with|malayalam|tamil|telugu|hindi|kannada|movie|film)\\b", with: " ", options: .regularExpression)
+        t = t.replacingOccurrences(of: "(?i)\\b(full|official|lyrical|lyrics?|video|audio|songs?|music|hd|uhd|4k|8k|5\\.1|mv|visuali[sz]er|remastered|promo|teaser|title track|theme|with|malayalam|tamil|telugu|hindi|kannada|movie|film)\\b", with: " ", options: .regularExpression)
         return t.components(separatedBy: CharacterSet(charactersIn: " -–—:\"“”'‘’,.#")).filter { !$0.isEmpty }.joined(separator: " ")
     }
     /// "Ain't" is one word.
@@ -218,33 +220,39 @@ public struct SongSearch: Equatable {
     /// The best of what was found, with Hindi and Tamil in English letters. `timed` words come before plain ones.
     /// `loose` says that no version was as long as what plays, so the timing may be off.
     public func choose(_ found: [[String: Any]], length: Double) -> (timed: [LyricLine], plain: String, loose: Bool) {
-        struct Hit { var text: String, lines: [LyricLine], script: Script, cost: Double, near: Int, off: Double }
+        struct Hit { var text: String, lines: [LyricLine], script: Script, cost: Double, near: Int, off: Double, rare: Bool }
         func hits(_ key: String) -> [Hit] {
             let timed = key == "syncedLyrics"
             let all = found.compactMap { x -> Hit? in
                 guard let t = x[key] as? String, !t.isEmpty, let name = x["trackName"] as? String else { return nil }
                 let off = abs((x["duration"] as? Double ?? 0) - length)
-                guard off <= (timed ? 25 : 60) else { return nil }
                 let lines = timed ? parseLRC(t) : []
                 // Words after the end belong to a longer recording, whatever length somebody noted.
-                if timed { guard let end = lines.last(where: { !$0.text.isEmpty })?.at, end <= length + 2 else { return nil } }
-                // Nearly every word of its name has to stand in the title too.
-                // A second name after a dash, as in "Hukum - Thalaivar Alappara", may be missing there.
-                let share = ([name] + name.components(separatedBy: " - ")).map { n -> Double in
-                    let own = Self.split(Self.bare(n))
-                    return own.isEmpty || own0.isDisjoint(with: own) ? 0 : Double(own.filter { w in words.contains(w) }.count) / Double(own.count)
-                }.max() ?? 0
-                guard share >= 0.5 else { return nil }
+                if timed { guard let end = lines.last(where: { !$0.text.isEmpty })?.at, off > 5 || end <= length + 2 else { return nil } }
+                // Its name has to sound like a part of the title. A second name after a dash, as in "Hukum - Thalaivar Alappara", may be missing there.
+                var share = 0.0, mine = ""
+                for (i, n) in names.enumerated() { for own in [name] + name.components(separatedBy: " - ") {
+                    let v = sameName(Self.bare(own), n) - (i == 0 ? 0 : 0.05)
+                    if v > share { (share, mine) = (v, n) }
+                } }
+                guard share >= 0.7 else { return nil }
                 // How many of the other things in the title it knows about.
-                let told = Set(Self.split("\(x["artistName"] as? String ?? "") \(x["albumName"] as? String ?? "") \(name)"))
-                let near = facts.filter { f in f.intersection(told).count * 2 >= f.count }.count
+                let about = "\(x["artistName"] as? String ?? "") \(x["albumName"] as? String ?? "") \(name)", told = Set(Self.split(about)), all = sound(about)
+                let near = facts.filter { f in
+                    guard f != mine, sound(f) != sound(mine) else { return false }
+                    let w = Self.split(f)
+                    return (sound(f).count > 4 && all.contains(sound(f))) || (!w.isEmpty && w.filter { told.contains($0) }.count * 2 > w.count)
+                }.count
+                // A cover or a version without words is not what plays, unless the title says so.
+                let other = ["unplugged", "karaoke", "remix", "cover", "lofi", "lo-fi", "reprise", "instrumental", "slowed", "sped"].contains { name.lowercased().contains($0) && !raw.contains($0) }
                 let script = Script.main(t.replacingOccurrences(of: "\\[[^\\]]*\\]", with: "", options: .regularExpression))
                 if let hint, script != hint, script != .latin { return nil }
-                return Hit(text: t, lines: lines, script: script, cost: off + (1 - share) * 20 - Double(min(near, 4)) * 3 + (likely != nil && script != likely && script != .latin && script != .malayalam ? 12 : 0), near: near, off: off)
+                return Hit(text: t, lines: lines, script: script, cost: off + (other ? 15 : 0) + (1 - share) * 20 - Double(min(near, 4)) * 3 + (likely != nil && script != likely && script != .latin && script != .malayalam ? 12 : 0), near: near, off: off, rare: share >= 0.9 && sound(mine).count >= 12 && Self.split(mine).count > 1)
             }
-            // Another song can have the same name. Without a word about the film or a singer, only the very same length speaks for it.
+            // Another song can have the same name. Without a word about the film or a singer, only the very same length
+            // speaks for it, or a long name that hardly occurs twice. With one, a film's clip may be much shorter than the song.
             let known = all.contains { $0.near > 0 }
-            return all.filter { $0.near > 0 || (!known && $0.off <= (facts.isEmpty ? 6 : 2)) }.sorted { $0.cost < $1.cost }
+            return all.filter { h in h.near > 0 ? h.off <= 180 : !known && h.off <= (h.rare ? 60 : facts.isEmpty ? 6 : 4) }.sorted { $0.cost < $1.cost }
         }
         /// Of the versions that fit the length best, the one whose times most others agree with.
         func steady(_ l: [Hit]) -> Hit? {
@@ -283,7 +291,8 @@ public struct SongSearch: Equatable {
             native.lines = native.lines.map { LyricLine(at: $0.at, text: romanise($0.text)) }
             return timed(native)
         }
-        if let (h, loose) = pick(hits("syncedLyrics")) { return (h.lines, "", loose) }
+        // Nothing but the name speaks for a hit without facts, so the person should have an eye on it.
+        if let (h, loose) = pick(hits("syncedLyrics")) { return (h.lines, "", loose || (h.near == 0 && !facts.isEmpty && h.off > 2)) }
         return ([], pick(hits("plainLyrics"))?.0.text ?? "", false)
     }
 }
@@ -310,6 +319,39 @@ func offset(of a: [LyricLine], to b: [LyricLine]) -> Double? {
         if v > best.1 { best = (by, v) }
     } }
     return best.1 >= 0.55 ? best.0 : nil
+}
+
+/// A name as it sounds, without spaces. Indian names are spelled in many ways: "Pramadhavanam", "Pramadavanam".
+func sound(_ s: String) -> String {
+    var t = SongSearch.plain(s).lowercased().folding(options: .diacriticInsensitive, locale: nil)
+    for (a, b) in [("zh", "z"), ("th", "t"), ("dh", "d"), ("kh", "k"), ("gh", "g"), ("bh", "b"), ("ph", "f"), ("sh", "s"), ("ch", "c"), ("ck", "k"), ("ee", "i"), ("ea", "i"), ("oo", "u"), ("ou", "u"), ("w", "v"), ("y", "i")] { t = t.replacingOccurrences(of: a, with: b) }
+    var out = ""
+    for c in t where c.isLetter || c.isNumber { if out.last != c { out.append(c) } }
+    return out
+}
+/// Whether two names are the same song's, 0 to 1. One may be only the beginning of the other: "Anuraaga" of "Anuraga Vilochananayi".
+func sameName(_ a: String, _ b: String) -> Double {
+    let x = Array(sound(a)), y = Array(sound(b))
+    guard x.count > 1, y.count > 1 else { return x == y && !x.isEmpty ? 1 : 0 }
+    let whole = 1 - Double(steps(x, y)) / Double(max(x.count, y.count))
+    let n = min(x.count, y.count), m = max(x.count, y.count)
+    guard n >= 5, n < m, Double(n) / Double(m) >= 0.3 else { return whole }
+    let start = 1 - Double(steps(Array(x.prefix(n)), Array(y.prefix(n)))) / Double(n)
+    return max(whole, start >= 0.85 ? 0.7 + 0.15 * Double(n) / Double(m) : 0)
+}
+/// Letters to change to get from one to the other.
+private func steps(_ a: [Character], _ b: [Character]) -> Int {
+    var row = Array(0...b.count)
+    for i in a.indices {
+        var before = row[0]
+        row[0] = i + 1
+        for j in b.indices {
+            let now = row[j + 1]
+            row[j + 1] = min(before + (a[i] == b[j] ? 0 : 1), row[j] + 1, now + 1)
+            before = now
+        }
+    }
+    return row[b.count]
 }
 
 /// How much two spellings of a text have in common, by their consonants in threes. 0 to 1.

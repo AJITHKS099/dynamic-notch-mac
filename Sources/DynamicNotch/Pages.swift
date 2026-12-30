@@ -1,7 +1,6 @@
 import AppKit
 import AVFoundation
 import NotchCore
-import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -55,6 +54,7 @@ struct MusicPage: View {
                 .overlay(alignment: .bottom) { if !media.lines.isEmpty { sync } }
                 if !media.lines.isEmpty { Words(lines: media.lines, now: n, still: media.syncing) { k in if media.syncing { withAnimation { media.sync(line: k) } } else { media.seek(media.lines[k].at) } } }
                 if media.lines.isEmpty, !media.plain.isEmpty {
+                    Text("Nobody has timed these lyrics yet, so they cannot follow, jump or be synced.").font(.system(size: 11)).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
                     ScrollView { Text(media.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.8)).frame(maxWidth: .infinity, alignment: .leading) }.scrollIndicators(.never)
                 }
             }
@@ -711,6 +711,31 @@ struct Preview: NSViewRepresentable {
 
 // MARK: Settings
 
+struct UpdateRow: View {
+    @ObservedObject var model: Model
+    @ObservedObject var updater: Updater
+    private var about: String {
+        switch updater.state {
+        case .idle: "Looks at GitHub once a day and installs while you are away."
+        case .looking: "Looking…"
+        case .current: "This is the newest version."
+        case .fetching(let v): "Getting version \(v)…"
+        case .ready(let v): "Version \(v) is ready. It goes in when you are away for two minutes, or right now."
+        case .failed(let w): w
+        }
+    }
+    var body: some View {
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Update automatically").font(.system(size: 13, weight: .semibold))
+                Text(about).font(.system(size: 11)).foregroundStyle(dim).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 10)
+            if case .ready = updater.state { Pill(text: "Update now", on: true) { updater.install() } } else { Pill(text: "Check") { updater.look() } }
+            Toggle("", isOn: $model.config.autoUpdate).toggleStyle(.switch).labelsHidden()
+        }
+    }
+}
 /// What was synced when, with a way to take each back.
 struct SyncLog: View {
     @ObservedObject var media: Media
@@ -749,7 +774,8 @@ struct SyncLog: View {
 struct SettingsView: View {
     unowned let island: Island
     @ObservedObject var model: Model
-    @State private var login = SMAppService.mainApp.status == .enabled
+    @State private var login = Login.on
+    @State private var trouble: String?
     @State private var copied = false
     var body: some View {
         ScrollView {
@@ -759,9 +785,10 @@ struct SettingsView: View {
                         Pill(text: "Allow", on: true) { _ = KeyTap.allowed(ask: true); openPane("com.apple.preference.security?Privacy_Accessibility") }
                     }.padding(10).background(.orange.opacity(0.2), in: RoundedRectangle(cornerRadius: 12))
                 }
-                row("Start with the Mac", "Open the notch when you sign in.") {
+                row("Start with the Mac", trouble ?? "Open the notch when you sign in.") {
                     Toggle("", isOn: $login).toggleStyle(.switch).labelsHidden().onChange(of: login) { _, on in
-                        do { on ? try SMAppService.mainApp.register() : try SMAppService.mainApp.unregister() } catch { login = SMAppService.mainApp.status == .enabled }
+                        guard on != Login.on else { return }
+                        do { try Login.set(on); trouble = nil } catch { trouble = "macOS refused: \(error.localizedDescription)"; login = Login.on }
                     }
                 }
                 row("Surface", "The panel's colour. Beside the notch it is always black.") {
@@ -798,6 +825,8 @@ struct SettingsView: View {
                 }
                 row("Say what happens", "When an AI agent finishes or needs you, and when Focus, the charger, headphones, the microphone or Wi-Fi change.") { toggle($model.config.news) }
                 SyncLog(media: model.media, syncs: model.media.syncs)
+                row("Messages from other apps", !model.allowed ? "Needs the Accessibility permission above." : island.notices.gaveUp ? "This does not work with your version of macOS at the moment, so macOS shows its own banners again. Switch it off and on to try once more." : "Notifications come out of the notch instead of the corner. Click one to open it. They still go to Notification Center, and Do Not Disturb counts. Read on this Mac only, never kept.") { toggle($model.config.messages) }
+                if model.config.messages { row("Hide what they say", "Shows only which app it is.") { toggle($model.config.messagesPrivate) } }
                 row("Open sites in", nil) {
                     Menu(browsers.first { $0.id == model.config.browser }?.name ?? "Default browser") {
                         Button("Default browser") { model.config.browser = "" }
@@ -824,6 +853,7 @@ struct SettingsView: View {
                         copied = true
                     }
                 }
+                UpdateRow(model: model, updater: model.updater)
                 row("Dynamic Notch \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")", nil) { Pill(text: "Quit") { NSApp.terminate(nil) } }
             }.padding(.bottom, 6)
         }.scrollIndicators(.never)

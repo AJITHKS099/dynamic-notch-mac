@@ -1,6 +1,5 @@
 import AppKit
 import NotchCore
-import ServiceManagement
 import SwiftUI
 
 final class NotchPanel: NSPanel {
@@ -65,7 +64,7 @@ final class Host<V: View>: NSHostingView<V> {
         if let m = NSEvent.addLocalMonitorForEvents(matching: moves, handler: { [weak self] e in self?.moved(e.type); return e }) { monitors.append(m) }
         let k = KeyTap.shared
         // Asked on the key thread, so the answers are ones that take no time.
-        k.takes = { $0.isVolume ? Sound.out.settable : Brightness.level != nil }
+        k.takes = { $0.isSkip ? Media.helps($0.isForward) : $0.isVolume ? Sound.out.settable : Brightness.level != nil }
         k.onKey = { [weak self] in self?.key($0, fine: $1) }
         k.onSign = { [weak self] in self?.sign($0) }
         k.onMuteAll = { [weak self] in
@@ -82,9 +81,18 @@ final class Host<V: View>: NSHostingView<V> {
                 self.trust?.invalidate()
             }
         }
+        if !CommandLine.arguments.contains("--trial") {
+            Login.follow()
+            Updater.tidy()
+            let v = Updater.version, before = model.config.ran
+            model.config.ran = v
+            if !before.isEmpty, before != v { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.say("Updated to version \(v)") } }
+            if CommandLine.arguments.contains("--update-now") { model.updater.look(thenInstall: true) }
+        }
         model.media.start()
         model.full = Spaces.fullscreen
-        model.agents.told = { [weak self] a in if let self, self.model.config.news { self.say(a.news) } }
+        model.agents.told = { [weak self] a in if let self, self.model.config.news, !self.twice(a.kind.rawValue) { self.say(a.news) } }
+        notices.heard = { [weak self] in self?.message($0) ?? false }
         focus.heard = { [weak self] in self?.focus($0) }
         focus.start()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.measure(); self?.lookUnder() } }
@@ -103,13 +111,22 @@ final class Host<V: View>: NSHostingView<V> {
         model.saveNow()
         model.media.stop()
         focus.stop()
+        notices.letGo()
         model.phone.stop()
         Brightness.dim(0)
     }
 
     // MARK: Volume and brightness
 
+    private var skipped = Date.distantPast
     func key(_ k: MediaKey, fine: Bool) {
+        if k.isSkip {
+            // Held down it comes again and again, and the next song needs a moment to arrive.
+            guard Date().timeIntervalSince(skipped) > 1.5 else { return }
+            skipped = Date()
+            k.isForward ? model.media.next() : model.media.previous()
+            return
+        }
         if k.isVolume {
             let s = Sound.out
             if k == .mute { s.mute(!s.isMuted) } else {
@@ -132,12 +149,56 @@ final class Host<V: View>: NSHostingView<V> {
         hudEnds = w
         DispatchQueue.main.asyncAfter(deadline: .now() + time, execute: w)
     }
-    func say(_ s: String) {
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) { model.notice = s }
-        noticeEnds?.cancel()
-        let w = DispatchWorkItem { [weak self] in withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) { self?.model.notice = nil } }
+    func say(_ s: String) { tell(Notice(text: s)) }
+    private var waiting: [(Notice, (() -> Void)?)] = []
+    private let button = NoticeButton()
+    /// One after the other. With more to come, each stays a little shorter.
+    func tell(_ n: Notice, click: (() -> Void)? = nil) {
+        if model.notice != nil, noticeEnds != nil { waiting.append((n, click)); if waiting.count > 6 { waiting.removeFirst() }; return }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) { model.notice = n }
+        if let c = click, !model.open {
+            let b = model.body, s = model.place.screen
+            button.click = { [weak self] in c(); self?.noticeOver() }
+            button.setFrame(CGRect(x: s.midX - b.width / 2, y: s.maxY - b.height, width: b.width, height: n.height), display: true)
+            button.orderFrontRegardless()
+        }
+        let w = DispatchWorkItem { [weak self] in self?.noticeOver() }
         noticeEnds = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (waiting.isEmpty ? 6 : 3.5), execute: w)
+    }
+    private func noticeOver() {
+        noticeEnds?.cancel()
+        noticeEnds = nil
+        button.orderOut(nil)
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) { model.notice = nil }
+        guard !waiting.isEmpty else { return }
+        let (n, c) = waiting.removeFirst()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { self.tell(n, click: c) }
+    }
+
+    // MARK: Messages from other apps
+
+    let notices = NoticeWatch()
+    /// When an agent or its app last had something to say. Both tell of the same thing.
+    private var agentSaid: [String: Date] = [:]
+    private func twice(_ who: String) -> Bool {
+        let now = Date(), was = agentSaid[who]
+        agentSaid[who] = now
+        return was.map { now.timeIntervalSince($0) < 8 } ?? false
+    }
+    /// True once the message is on show or in the queue, or was told already.
+    func message(_ b: NoticeWatch.Banner) -> Bool {
+        guard !model.open, panel.isVisible else { return false }
+        let kind: Agent.Kind? = b.app.contains("Claude") ? .claude : b.app.contains("ChatGPT") || b.app.contains("Codex") ? .codex : b.app.contains("Antigravity") ? .antigravity : nil
+        if let k = kind, model.config.news, twice(k.rawValue) { return true }
+        let app = NSWorkspace.shared.runningApplications.first { $0.localizedName == b.app }?.bundleURL ?? ["/Applications", "/System/Applications", "/System/Applications/Utilities"].map { URL(fileURLWithPath: "\($0)/\(b.app).app") }.first { FileManager.default.fileExists(atPath: $0.path) }
+        let icon = app.map { NSWorkspace.shared.icon(forFile: $0.path) }
+        let n = model.config.messagesPrivate ? Notice(text: b.app.isEmpty ? "New message" : b.app, detail: "New message", icon: icon) : Notice(text: b.title.isEmpty ? b.app : b.title, detail: b.text, icon: icon)
+        tell(n) {
+            // The banner itself knows best where to go. It is gone after a few seconds.
+            if !NoticeWatch.press(b), let a = app { NSWorkspace.shared.openApplication(at: a, configuration: NSWorkspace.OpenConfiguration()) }
+        }
+        return model.notice != nil
     }
 
     // MARK: Changing desktops
@@ -217,6 +278,8 @@ final class Host<V: View>: NSHostingView<V> {
         guard on != model.open else { return }
         if on {
             panel.ignoresMouseEvents = false
+            notices.on = false
+            button.orderOut(nil)
             freshen()
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
             withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) { model.open = true }
@@ -362,6 +425,12 @@ final class Host<V: View>: NSHostingView<V> {
     private func tick() {
         ticks += 1
         if model.open { freshen() }
+        // Two minutes without a hand on the Mac, and nothing going on that a restart would break off.
+        model.updater.tick(auto: model.config.autoUpdate && !CommandLine.arguments.contains("--trial"), idle: !model.open && !model.full && !model.phone.running && model.widgets.timerEnd == nil && model.holds == 0
+            && CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) > 120)
+        // The open panel covers no banner, so macOS shows them itself meanwhile.
+        notices.on = model.config.messages && model.allowed && !model.open && !notices.gaveUp
+        if !model.config.messages { notices.again() }
         let full = Spaces.fullscreen
         if full != model.full { model.full = full }
         if model.config.news {
