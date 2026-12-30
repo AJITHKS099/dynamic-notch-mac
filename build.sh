@@ -3,11 +3,25 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 V=$(cat VERSION)
+# From macOS 27 on, SwiftUI's @State is a macro whose plugin comes only with Xcode. With just the command line
+# tools, use the newest SDK they can build SwiftUI with. An SDKROOT you set yourself is left alone.
+if [[ -z "${SDKROOT:-}" && "$(xcode-select -p)" == */CommandLineTools ]]; then
+    probe() { printf 'import SwiftUI\nstruct P: View { @State var x = 0; var body: some View { Text("\\(x)") } }\n' | swiftc -typecheck -sdk "$1" - 2>/dev/null; }
+    if ! probe "$(xcrun --sdk macosx --show-sdk-path)"; then
+        for s in $(ls -d "$(xcode-select -p)"/SDKs/MacOSX*.*.sdk | sort -rV); do
+            if probe "$s"; then export SDKROOT="$s"; break; fi
+        done
+        [[ -n "${SDKROOT:-}" ]] || { echo "No installed macOS SDK can build SwiftUI here. Install Xcode." >&2; exit 1; }
+        echo "Using $SDKROOT"
+    fi
+fi
 swift build -c release --arch arm64
+# Where the program lands differs between Swift versions.
+BIN=$(swift build -c release --arch arm64 --show-bin-path)
 APP="build/Dynamic Notch.app"
 rm -rf build
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/arm64-apple-macosx/release/DynamicNotch "$APP/Contents/MacOS/"
+cp "$BIN/DynamicNotch" "$APP/Contents/MacOS/"
 # perl is one of macOS' own programs and runs as arm64e, so the library has both kinds.
 clang -O2 -fobjc-arc -dynamiclib -arch arm64 -arch arm64e -mmacosx-version-min=14.0 -framework Foundation Media/nowplaying.m -o "$APP/Contents/Resources/nowplaying.dylib"
 cat > "$APP/Contents/Info.plist" <<P
