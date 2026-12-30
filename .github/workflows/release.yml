@@ -21,6 +21,7 @@ jobs:
         run: |
           test -n "$SIGNING" || { echo "The secret SIGNING is missing"; exit 1; }
           echo "$SIGNING" | base64 --decode | tar xzf -
+          security list-keychains -d user -s "$PWD/.signing/notch.keychain-db" login.keychain-db
       - name: Build
         run: bash build.sh
       - name: Tests
