@@ -390,22 +390,28 @@ private struct Controls: View {
         HStack(spacing: 10) {
             Tall(icon: "sun.max.fill", value: s ? 0.8 : Brightness.level ?? 0) { Brightness.set($0); bump += 1 }
             Tall(icon: "speaker.wave.2.fill", value: s ? 0.6 : Sound.out.isMuted ? 0 : Sound.out.level ?? 0) { Sound.out.set($0); Sound.out.mute($0 == 0); bump += 1 }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                tile("wifi", "Wi-Fi", s || Radio.wifi, more: "com.apple.wifi-settings-extension") { Radio.setWifi(!Radio.wifi) }
-                tile("wave.3.right", "Bluetooth", s || Radio.bluetooth, more: "com.apple.BluetoothSettings") { Radio.setBluetooth(!Radio.bluetooth) }
-                if s || NightShift.available { tile("moon.fill", "Night Shift", !s && NightShift.on) { NightShift.set(!NightShift.on) } }
-                tile(!s && Sound.out.isMuted ? "speaker.slash.fill" : "speaker.fill", "Mute", !s && Sound.out.isMuted) { Sound.out.mute(!Sound.out.isMuted) }
-                if s || Grey.available { tile("circle.lefthalf.filled", "B&W screen", !s && Grey.on) { Grey.set(!Grey.on) } }
-                tile("moon.stars.fill", "Extra dim", model.dim > 0, note: model.dim > 0 ? "\(Int((1 - 0.9 * model.dim) * 100))% light" : "Off") { model.dim = model.dim == 0 ? 0.4 : model.dim < 0.6 ? 0.7 : model.dim < 0.9 ? 1 : 0 }
-                tile("bell.slash.fill", "Focus", false, note: "Open settings") { openPane("com.apple.Focus-Settings.extension") }
-                tile("leaf.fill", "Low power", !s && ProcessInfo.processInfo.isLowPowerModeEnabled, note: "Open settings") { openPane("com.apple.Battery-Settings.extension") }
-                tile("lock.fill", "Sleep screen", false, note: "Now") {
-                    let p = Process()
-                    (p.executableURL, p.arguments) = (URL(fileURLWithPath: "/usr/bin/pmset"), ["displaysleepnow"])
-                    try? p.run()
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    tile("wifi", "Wi-Fi", s || Radio.wifi, more: "com.apple.wifi-settings-extension") { Radio.setWifi(!Radio.wifi) }
+                    tile("wave.3.right", "Bluetooth", s || Radio.bluetooth, more: "com.apple.BluetoothSettings") { Radio.setBluetooth(!Radio.bluetooth) }
+                    if s || NightShift.available { tile("moon.fill", "Night Shift", !s && NightShift.on) { NightShift.set(!NightShift.on) } }
                 }
-            }
-        }
+                HStack(spacing: 8) {
+                    tile(!s && Sound.out.isMuted ? "speaker.slash.fill" : "speaker.fill", "Mute", !s && Sound.out.isMuted) { Sound.out.mute(!Sound.out.isMuted) }
+                    if s || Grey.available { tile("circle.lefthalf.filled", "B&W screen", !s && Grey.on) { Grey.set(!Grey.on) } }
+                    tile("moon.stars.fill", "Extra dim", model.dim > 0, note: model.dim > 0 ? "\(Int((1 - 0.9 * model.dim) * 100))% light" : "Off") { model.dim = model.dim == 0 ? 0.4 : model.dim < 0.6 ? 0.7 : model.dim < 0.9 ? 1 : 0 }
+                }
+                HStack(spacing: 8) {
+                    tile("bell.slash.fill", "Focus", false, note: "Open settings") { openPane("com.apple.Focus-Settings.extension") }
+                    tile("leaf.fill", "Low power", !s && ProcessInfo.processInfo.isLowPowerModeEnabled, note: "Open settings") { openPane("com.apple.Battery-Settings.extension") }
+                    tile("lock.fill", "Sleep screen", false, note: "Now") {
+                        let p = Process()
+                        (p.executableURL, p.arguments) = (URL(fileURLWithPath: "/usr/bin/pmset"), ["displaysleepnow"])
+                        try? p.run()
+                    }
+                }
+            }.frame(maxWidth: .infinity)
+        }.frame(maxWidth: .infinity)
     }
     private func tile(_ icon: String, _ name: String, _ on: Bool, note: String? = nil, more: String? = nil, _ go: @escaping () -> Void) -> some View {
         Button { go(); bump += 1 } label: {

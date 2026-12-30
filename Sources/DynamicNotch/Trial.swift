@@ -57,6 +57,18 @@ import SwiftUI
             wait(0.6)
             check(got == [.volumeUp, .volumeDown], "volume keys are caught: \(got)")
             (k.onKey, k.takes) = (old, takes)
+            // The same kind of event that three fingers on a trackpad cause.
+            if let e = CGEvent(source: nil) {
+                e.type = CGEventType(rawValue: 30)!
+                for (f, v) in [(110, 23), (123, 1), (132, 1)] as [(UInt32, Int64)] { e.setIntegerValueField(CGEventField(rawValue: f)!, value: v) }
+                e.post(tap: .cgSessionEventTap)
+                wait(0.3)
+                check(i.panel.alphaValue == 0, "an imitation swipe event hides it")
+                e.setIntegerValueField(CGEventField(rawValue: 132)!, value: 4)
+                e.post(tap: .cgSessionEventTap)
+                wait(0.9)
+                check(i.panel.alphaValue == 1, "and its end brings it back")
+            }
         } else { print("SKIP no accessibility permission here, so keys are not caught") }
 
         i.setOpen(true)
@@ -155,7 +167,7 @@ import SwiftUI
                 NSGradient(colors: [.systemIndigo, .systemOrange])!.draw(in: b, angle: -60)
                 NSColor.white.withAlphaComponent(0.75).setFill()
                 CGRect(x: 0, y: b.maxY - 32, width: b.width, height: 32).fill()
-                r.draw(in: b)
+                r.draw(in: b, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
                 // The camera's own black, in dark blue to tell it apart.
                 NSColor(red: 0.1, green: 0.1, blue: 0.4, alpha: 1).setFill()
                 let n = m.place.notch
