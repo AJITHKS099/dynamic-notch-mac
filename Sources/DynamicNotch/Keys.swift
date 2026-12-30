@@ -60,8 +60,8 @@ final class KeyTap: @unchecked Sendable {
     private func see(_ type: UInt32, _ e: CGEvent) -> Bool {
         switch type {
         case 14:
-            guard let n = NSEvent(cgEvent: e), n.subtype.rawValue == 8, let (key, down) = MediaKey.decode(data1: n.data1) else { return false }
-            return key(key, down, n.modifierFlags)
+            guard let n = NSEvent(cgEvent: e), n.subtype.rawValue == 8, let (which, down) = MediaKey.decode(data1: n.data1) else { return false }
+            return key(which, down, n.modifierFlags)
         case 10:
             let code = Int(e.getIntegerValueField(.keyboardEventKeycode))
             let f = NSEvent.ModifierFlags(rawValue: UInt(e.flags.rawValue))

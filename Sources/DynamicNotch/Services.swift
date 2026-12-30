@@ -384,7 +384,9 @@ func free(_ dir: URL, _ name: String) -> URL {
 }
 
 @MainActor final class Calls: ObservableObject {
-    @Published var mic = false, camera = false, muted = false
+    @Published var mic = false
+    @Published var camera = false
+    @Published var muted = false
     @Published var preview: AVCaptureSession?
     @Published var denied = false
     func look() {
