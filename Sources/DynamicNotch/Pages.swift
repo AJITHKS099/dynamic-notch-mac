@@ -558,23 +558,31 @@ private struct Controls: View {
         HStack(spacing: 9) {
             Slide(name: "Brightness", icon: "sun.max.fill", upright: true, value: s ? 0.8 : Brightness.level) { Brightness.set($0); bump += 1 }
             Slide(name: "Sound", icon: !s && Sound.out.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", upright: true, value: s ? 0.6 : !Sound.out.settable ? nil : Sound.out.isMuted ? 0 : Sound.out.level) { Sound.out.set($0); Sound.out.mute($0 == 0); bump += 1 }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 4), spacing: 7) {
-                tile("wifi", "Wi-Fi", s || Radio.wifi) { Radio.setWifi(!Radio.wifi) }
-                tile("bluetooth", "Bluetooth", s || Radio.bluetooth) { Radio.setBluetooth(!Radio.bluetooth) }
-                tile(calls.muted ? "mic.slash.fill" : "mic.fill", calls.muted ? "Mic off" : "Mic on", !calls.muted) { calls.toggleMute() }.help("Turns the microphone off and on for every app")
-                tile("video.fill", calls.camera ? "In use" : "Camera", calls.camera) { openPane("com.apple.preference.security?Privacy_Camera") }.help("Choose which apps may use the camera. macOS has no switch for all of them at once.")
-                tile(!s && Sound.out.isMuted ? "speaker.slash.fill" : "speaker.fill", "Mute", !s && Sound.out.isMuted) { Sound.out.mute(!Sound.out.isMuted) }
-                tile("lock.fill", "Sleep", false) {
-                    let p = Process()
-                    (p.executableURL, p.arguments) = (URL(fileURLWithPath: "/usr/bin/pmset"), ["displaysleepnow"])
-                    try? p.run()
-                }.help("Turns the screen off")
-                if s || NightShift.available { tile("moon.fill", "Night Shift", !s && NightShift.on) { NightShift.set(!NightShift.on) } }
-                if s || Grey.available { tile("circle.lefthalf.filled", "B&W", !s && Grey.on) { Grey.set(!Grey.on) } }
-                tile("moon.stars.fill", model.dim > 0 ? "\(Int((1 - 0.9 * model.dim) * 100))% light" : "Extra dim", model.dim > 0) { model.dim = model.dim == 0 ? 0.4 : model.dim < 0.6 ? 0.7 : model.dim < 0.9 ? 1 : 0 }
-                tile("bell.slash.fill", "Focus", false) { openPane("com.apple.Focus-Settings.extension") }.help("Opens Focus settings")
-                tile("leaf.fill", "Low power", !s && ProcessInfo.processInfo.isLowPowerModeEnabled) { openPane("com.apple.Battery-Settings.extension") }.help("Opens Battery settings")
-            }
+            // Plain rows: beside the sliders a lazy grid takes too little width, which cut the names off.
+            VStack(spacing: 7) {
+                HStack(spacing: 7) {
+                    tile("wifi", "Wi-Fi", s || Radio.wifi) { Radio.setWifi(!Radio.wifi) }
+                    tile("bluetooth", "Bluetooth", s || Radio.bluetooth) { Radio.setBluetooth(!Radio.bluetooth) }
+                    tile(calls.muted ? "mic.slash.fill" : "mic.fill", calls.muted ? "Mic off" : "Mic on", !calls.muted) { calls.toggleMute() }.help("Turns the microphone off and on for every app")
+                    tile("video.fill", calls.camera ? "In use" : "Camera", calls.camera) { openPane("com.apple.preference.security?Privacy_Camera") }.help("Choose which apps may use the camera. macOS has no switch for all of them at once.")
+                }
+                HStack(spacing: 7) {
+                    tile(!s && Sound.out.isMuted ? "speaker.slash.fill" : "speaker.fill", "Mute", !s && Sound.out.isMuted) { Sound.out.mute(!Sound.out.isMuted) }
+                    tile("lock.fill", "Sleep", false) {
+                        let p = Process()
+                        (p.executableURL, p.arguments) = (URL(fileURLWithPath: "/usr/bin/pmset"), ["displaysleepnow"])
+                        try? p.run()
+                    }.help("Turns the screen off")
+                    if s || NightShift.available { tile("moon.fill", "Night Shift", !s && NightShift.on) { NightShift.set(!NightShift.on) } }
+                    if s || Grey.available { tile("circle.lefthalf.filled", "B&W", !s && Grey.on) { Grey.set(!Grey.on) } }
+                }
+                HStack(spacing: 7) {
+                    tile("moon.stars.fill", model.dim > 0 ? "\(Int((1 - 0.9 * model.dim) * 100))% light" : "Extra dim", model.dim > 0) { model.dim = model.dim == 0 ? 0.4 : model.dim < 0.6 ? 0.7 : model.dim < 0.9 ? 1 : 0 }
+                    tile("bell.slash.fill", "Focus", false) { openPane("com.apple.Focus-Settings.extension") }.help("Opens Focus settings")
+                    tile("leaf.fill", "Low power", !s && ProcessInfo.processInfo.isLowPowerModeEnabled) { openPane("com.apple.Battery-Settings.extension") }.help("Opens Battery settings")
+                    Color.clear.frame(maxWidth: .infinity).frame(height: 51)
+                }
+            }.frame(maxWidth: .infinity)
         }
     }
     /// Apple keeps the Bluetooth sign out of its symbols, but hands it out by name.
