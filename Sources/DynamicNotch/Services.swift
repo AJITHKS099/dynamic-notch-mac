@@ -1,0 +1,429 @@
+import AppKit
+import AVFoundation
+import CoreImage.CIFilterBuiltins
+import CoreMediaIO
+import Network
+import NotchCore
+import SwiftUI
+
+@MainActor final class Media: ObservableObject {
+    struct Now: Equatable {
+        var title = "", artist = "", bundle: String?, duration = 0.0, elapsed = 0.0, at = Date(), playing = false
+        func position(_ t: Date) -> Double { (elapsed + (playing ? t.timeIntervalSince(at) : 0)).clamped(0, max(duration, 0.01)) }
+    }
+    @Published var now: Now?
+    @Published var art: NSImage?
+    @Published var tint = Color(red: 0.93, green: 0.35, blue: 0.5)
+    @Published var lines: [LyricLine] = []
+    @Published var works = true
+    private var artId: String?
+    private var process: Process?, input: FileHandle?, buffer = Data()
+    private var asked = ""
+
+    func start() {
+        guard process == nil, let lib = Bundle.main.url(forResource: "nowplaying", withExtension: "dylib") else { works = process != nil; return }
+        let p = Process(), out = Pipe(), inn = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        p.arguments = ["-MDynaLoader", "-e", "my $h = DynaLoader::dl_load_file($ARGV[0], 0) or die DynaLoader::dl_error(); my $s = DynaLoader::dl_find_symbol($h, 'notch_media') or die; DynaLoader::dl_install_xsub('main::go', $s); go();", lib.path]
+        (p.standardOutput, p.standardInput, p.standardError) = (out, inn, FileHandle.nullDevice)
+        out.fileHandleForReading.readabilityHandler = { h in
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil; return }
+            DispatchQueue.main.async { self.take(d) }
+        }
+        p.terminationHandler = { x in
+            DispatchQueue.main.async {
+                Diary.shared.note("music reader ended (\(x.terminationStatus))")
+                (self.process, self.input, self.works) = (nil, nil, false)
+            }
+        }
+        do { try p.run(); (process, input) = (p, inn.fileHandleForWriting) } catch { works = false }
+    }
+    func stop() { process?.terminate() }
+    private func take(_ d: Data) {
+        buffer.append(d)
+        while let i = buffer.firstIndex(of: 10) {
+            let line = buffer[buffer.startIndex..<i]
+            buffer = Data(buffer[(i + 1)...])
+            guard let j = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+            read(j)
+        }
+    }
+    func read(_ j: [String: Any]) {
+        guard let t = j["title"] as? String, !t.isEmpty else {
+            (now, art, artId, lines, asked) = (nil, nil, nil, [], "")
+            return
+        }
+        var n = Now(title: t, artist: j["artist"] as? String ?? "", bundle: j["bundle"] as? String)
+        n.duration = j["duration"] as? Double ?? 0
+        n.elapsed = j["elapsed"] as? Double ?? 0
+        n.at = (j["at"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? Date()
+        n.playing = j["playing"] as? Bool ?? false
+        if !n.playing { n.at = Date() }
+        now = n
+        let id = j["artId"] as? String
+        if let a = j["art"] as? String, let d = Data(base64Encoded: a), let i = NSImage(data: d) { (art, artId, tint) = (i, id, Self.tint(i)) }
+        else if id != artId { (art, artId) = (nil, nil) }
+        words(n)
+    }
+    func command(_ n: Int) { try? input?.write(contentsOf: Data("c\(n)\n".utf8)) }
+    func seek(_ to: Double) {
+        try? input?.write(contentsOf: Data("s\(to)\n".utf8))
+        now?.elapsed = to
+        now?.at = Date()
+    }
+    /// The words come from lrclib.net, which gets the title, artist and length.
+    private func words(_ n: Now) {
+        let key = n.title + "|" + n.artist
+        guard key != asked, n.duration > 0, !n.artist.isEmpty else { return }
+        (asked, lines) = (key, [])
+        var u = URLComponents(string: "https://lrclib.net/api/search")!
+        u.queryItems = [URLQueryItem(name: "track_name", value: plainTitle(n.title)), URLQueryItem(name: "artist_name", value: n.artist)]
+        Task {
+            guard let (d, _) = try? await URLSession.shared.data(from: u.url!), let a = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]], self.asked == key else { return }
+            let fit = a.filter { $0["syncedLyrics"] is String }.min { abs(($0["duration"] as? Double ?? 0) - n.duration) < abs(($1["duration"] as? Double ?? 0) - n.duration) }
+            if let f = fit, abs((f["duration"] as? Double ?? 0) - n.duration) < 4 { self.lines = parseLRC(f["syncedLyrics"] as! String) }
+        }
+    }
+    static func tint(_ i: NSImage) -> Color {
+        guard let t = i.tiffRepresentation, let c = CIImage(data: t) else { return .pink }
+        let f = CIFilter.areaAverage()
+        (f.inputImage, f.extent) = (c, c.extent)
+        var p = [UInt8](repeating: 0, count: 4)
+        guard let o = f.outputImage else { return .pink }
+        CIContext().render(o, toBitmap: &p, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        let n = NSColor(red: CGFloat(p[0]) / 255, green: CGFloat(p[1]) / 255, blue: CGFloat(p[2]) / 255, alpha: 1)
+        // Bright enough to read on black.
+        return Color(hue: n.hueComponent, saturation: min(n.saturationComponent * 1.4, 0.75), brightness: max(n.brightnessComponent, 0.85))
+    }
+}
+
+@MainActor final class Clips: ObservableObject {
+    weak var model: Model?
+    private var seen = NSPasteboard.general.changeCount
+    private var timer: Timer?
+    init(sample: Bool) { if !sample { timer = every(0.7) { [weak self] in self?.look() } } }
+    private func look() {
+        let p = NSPasteboard.general
+        guard p.changeCount != seen, let m = model else { return }
+        seen = p.changeCount
+        let types = p.types?.map(\.rawValue) ?? []
+        // Password managers mark what must not be kept.
+        guard !types.contains(where: { $0.contains("ConcealedType") || $0.contains("TransientType") || $0.contains("AutoGeneratedType") }) else { return }
+        if let u = p.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !u.isEmpty { add(Clip(kind: .files, files: u), m) }
+        else if let s = p.string(forType: .string), !s.isEmpty { if s.utf8.count < 500_000 { add(Clip(kind: classify(s), text: s), m) } }
+        else if let i = NSImage(pasteboard: p), let t = i.tiffRepresentation, let d = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]), d.count < 30_000_000 {
+            let name = "clip-\(UUID().uuidString).png"
+            if (try? d.write(to: Store.dir.appendingPathComponent(name))) != nil { add(Clip(kind: .image, image: name), m) }
+        }
+    }
+    private func add(_ c: Clip, _ m: Model) {
+        m.config.clips.removeAll { $0.kind == c.kind && $0.text == c.text && $0.files == c.files && $0.image == nil && c.image == nil }
+        m.config.clips.insert(c, at: 0)
+        while m.config.clips.count > 60 { remove(m.config.clips.last!, m) }
+    }
+    static func file(_ c: Clip) -> URL? { c.image.map { Store.dir.appendingPathComponent($0) } }
+    func remove(_ c: Clip, _ m: Model) {
+        if let f = Self.file(c) { try? FileManager.default.removeItem(at: f) }
+        m.config.clips.removeAll { $0.id == c.id }
+    }
+    func copy(_ c: Clip) {
+        let p = NSPasteboard.general
+        p.clearContents()
+        switch c.kind {
+        case .files: p.writeObjects(c.files as [NSURL])
+        case .image: if let f = Self.file(c), let i = NSImage(contentsOf: f) { p.writeObjects([i]) }
+        default: p.setString(c.text, forType: .string)
+        }
+        seen = p.changeCount
+    }
+}
+
+struct Weather: Equatable {
+    var place = "", now = 0.0, high = 0.0, low = 0.0, code = 0, day = true
+    var words: String {
+        switch code {
+        case 0: day ? "Sunny" : "Clear"
+        case 1, 2: "Partly cloudy"
+        case 3: "Cloudy"
+        case 45, 48: "Fog"
+        case 51...67, 80...82: "Rain"
+        case 71...77, 85, 86: "Snow"
+        case 95...99: "Storm"
+        default: "Weather"
+        }
+    }
+    var wet: Bool { words == "Rain" || words == "Storm" }
+}
+
+@MainActor final class Widgets: ObservableObject {
+    weak var model: Model?
+    @Published var weather: Weather?
+    @Published var trouble: String?
+    @Published var stats = Stats()
+    @Published var power = Power.read()
+    @Published var timerEnd: Date?
+    private let reader = StatsReader()
+    private var fetched: (city: String, at: Date)?
+
+    /// Once a second while the panel is open.
+    func tick(stats wanted: Bool) {
+        if wanted { stats = reader.read() }
+        power = Power.read()
+        let city = model?.config.city ?? ""
+        if !city.isEmpty, fetched?.city != city || Date().timeIntervalSince(fetched!.at) > 1200 {
+            fetched = (city, Date())
+            Task { await fetch(city) }
+        }
+    }
+    /// Places and weather come from open-meteo.com, which gets the city's name.
+    private func fetch(_ city: String) async {
+        func json(_ s: String, _ q: [String: String]) async throws -> [String: Any] {
+            var u = URLComponents(string: s)!
+            u.queryItems = q.map { URLQueryItem(name: $0.key, value: $0.value) }
+            let (d, _) = try await URLSession.shared.data(from: u.url!)
+            return try JSONSerialization.jsonObject(with: d) as? [String: Any] ?? [:]
+        }
+        do {
+            let g = try await json("https://geocoding-api.open-meteo.com/v1/search", ["name": city, "count": "1"])
+            guard let p = (g["results"] as? [[String: Any]])?.first, let la = p["latitude"] as? Double, let lo = p["longitude"] as? Double else { trouble = "No place called \(city)"; weather = nil; return }
+            let w = try await json("https://api.open-meteo.com/v1/forecast", ["latitude": "\(la)", "longitude": "\(lo)", "current": "temperature_2m,weather_code,is_day", "daily": "temperature_2m_max,temperature_2m_min", "timezone": "auto", "forecast_days": "1"])
+            guard let c = w["current"] as? [String: Any], let d = w["daily"] as? [String: Any], let t = c["temperature_2m"] as? Double else { throw URLError(.cannotParseResponse) }
+            weather = Weather(place: p["name"] as? String ?? city, now: t, high: (d["temperature_2m_max"] as? [Double])?.first ?? t, low: (d["temperature_2m_min"] as? [Double])?.first ?? t, code: c["weather_code"] as? Int ?? 0, day: c["is_day"] as? Int == 1)
+            trouble = nil
+        } catch { trouble = "No connection"; fetched?.at = Date().addingTimeInterval(-1100) }
+    }
+}
+
+@MainActor final class AgentWatch: ObservableObject {
+    @Published var all: [Agent] = []
+    private var busy = false
+    func look() {
+        guard !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .utility).async {
+            let a = Self.find()
+            DispatchQueue.main.async { if a != self.all { self.all = a }; self.busy = false }
+        }
+    }
+    nonisolated private static func tail(_ u: URL, _ max: UInt64 = 200_000) -> String {
+        guard let h = try? FileHandle(forReadingFrom: u) else { return "" }
+        defer { try? h.close() }
+        let n = (try? h.seekToEnd()) ?? 0
+        try? h.seek(toOffset: n > max ? n - max : 0)
+        let s = String(decoding: (try? h.readToEnd()) ?? Data(), as: UTF8.self)
+        return n > max ? String(s.drop { $0 != "\n" }) : s
+    }
+    nonisolated static func find() -> [Agent] {
+        let home = FileManager.default.homeDirectoryForCurrentUser, fm = FileManager.default, now = Date()
+        var out: [Agent] = []
+        let sessions = (try? fm.contentsOfDirectory(at: home.appendingPathComponent(".claude/sessions"), includingPropertiesForKeys: nil)) ?? []
+        for f in sessions where f.pathExtension == "json" {
+            guard let d = try? Data(contentsOf: f), let v = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  let id = v["sessionId"] as? String, let pid = (v["pid"] as? NSNumber)?.int32Value, kill(pid, 0) == 0 || errno == EPERM else { continue }
+            let slug = (v["cwd"] as? String ?? "").map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined()
+            if let a = Agents.claude(v, tail: tail(home.appendingPathComponent(".claude/projects/\(slug)/\(id).jsonl")), now: now) { out.append(a) }
+        }
+        if let e = fm.enumerator(at: home.appendingPathComponent(".codex/sessions"), includingPropertiesForKeys: [.contentModificationDateKey]) {
+            for case let f as URL in e where f.pathExtension == "jsonl" {
+                guard let m = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, now.timeIntervalSince(m) < 12 * 3600, let (mood, detail) = Agents.codex(tail: tail(f)) else { continue }
+                // Work without a sign of life for ten minutes was closed.
+                if mood != .done, now.timeIntervalSince(m) > 600 { continue }
+                out.append(Agent(id: f.lastPathComponent, codex: true, mood: mood, title: "Codex", project: "", detail: detail, since: m, pid: nil))
+            }
+        }
+        return out.sorted { ($0.mood.rawValue, $1.since) < ($1.mood.rawValue, $0.since) }
+    }
+}
+
+/// A small web server for one phone on the same network, up only while its page is open in the panel.
+@MainActor final class Phone: ObservableObject {
+    @Published var url: String?
+    @Published var note = ""
+    var running: Bool { listener != nil }
+    private var listener: NWListener?
+    var got: (URL) -> Void = { _ in }
+
+    static var address: String? {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return nil }
+        defer { freeifaddrs(list) }
+        var p = list, found: String?
+        while let i = p {
+            if let a = i.pointee.ifa_addr, a.pointee.sa_family == UInt8(AF_INET), String(cString: i.pointee.ifa_name).hasPrefix("en"), found == nil {
+                var b = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(a, socklen_t(a.pointee.sa_len), &b, socklen_t(b.count), nil, 0, NI_NUMERICHOST) == 0 { found = String(cString: b) }
+            }
+            p = i.pointee.ifa_next
+        }
+        return found
+    }
+    func start(_ files: [URL]) {
+        stop()
+        guard let ip = Self.address, let l = try? NWListener(using: .tcp) else { note = "Connect to a Wi-Fi network first."; return }
+        let token = (0..<4).map { _ in String(format: "%08x", UInt32.random(in: 0 ... .max)) }.joined()
+        l.stateUpdateHandler = { s in
+            DispatchQueue.main.async {
+                guard self.listener === l else { return }
+                if case .ready = s, let p = l.port { self.url = "http://\(ip):\(p.rawValue)/\(token)"; self.note = "Scan with your phone's camera" }
+                if case .failed = s { self.stop(); self.note = "The connection failed." }
+            }
+        }
+        l.newConnectionHandler = { c in
+            let done: @Sendable (URL) -> Void = { u in DispatchQueue.main.async { self.note = "Received \(u.lastPathComponent)"; self.got(u) } }
+            Visit(c, token, files, done).run()
+        }
+        (listener, note) = (l, "")
+        l.start(queue: .global(qos: .userInitiated))
+    }
+    func stop() { listener?.cancel(); (listener, url, note) = (nil, nil, "") }
+    static func code(_ s: String) -> NSImage? {
+        let f = CIFilter.qrCodeGenerator()
+        f.message = Data(s.utf8)
+        guard let o = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)), let c = CIContext().createCGImage(o, from: o.extent) else { return nil }
+        return NSImage(cgImage: c, size: o.extent.size)
+    }
+}
+
+/// One request from the phone.
+final class Visit: @unchecked Sendable {
+    private let c: NWConnection, token: String, files: [URL], done: @Sendable (URL) -> Void
+    private var head = Data(), out: FileHandle?, part: URL?, name = "", left = 0
+    init(_ c: NWConnection, _ token: String, _ files: [URL], _ done: @escaping @Sendable (URL) -> Void) { (self.c, self.token, self.files, self.done) = (c, token, files, done) }
+    func run() {
+        c.stateUpdateHandler = { s in
+            switch s {
+            case .cancelled, .failed: self.drop()
+            default: break
+            }
+        }
+        c.start(queue: DispatchQueue(label: "visit"))
+        readHead()
+    }
+    /// An upload that broke off leaves nothing behind.
+    private func drop() {
+        try? out?.close()
+        if let p = part { try? FileManager.default.removeItem(at: p) }
+        (out, part) = (nil, nil)
+        c.stateUpdateHandler = nil
+    }
+    private func readHead() {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { d, _, end, e in
+            if let d { self.head.append(d) }
+            if let r = self.head.range(of: Data("\r\n\r\n".utf8)) { return self.answer(String(decoding: self.head[..<r.lowerBound], as: UTF8.self), Data(self.head[r.upperBound...])) }
+            if end || e != nil || self.head.count > 65536 { return self.c.cancel() }
+            self.readHead()
+        }
+    }
+    private func answer(_ h: String, _ rest: Data) {
+        let lines = h.components(separatedBy: "\r\n")
+        switch Route.parse(lines[0], token: token, files: files.count) {
+        case .page: reply("200 OK", "text/html; charset=utf-8", Data(page().utf8))
+        case .refused: reply("404 Not Found", "text/plain", Data("Not found".utf8))
+        case .file(let i):
+            guard let f = try? FileHandle(forReadingFrom: files[i]), let n = try? f.seekToEnd() else { return reply("404 Not Found", "text/plain", Data("The file is gone".utf8)) }
+            try? f.seek(toOffset: 0)
+            let q = files[i].lastPathComponent.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file"
+            c.send(content: Data("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: \(n)\r\nContent-Disposition: attachment; filename*=UTF-8''\(q)\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { _ in self.pump(f) })
+        case .upload(let n):
+            let size = lines.dropFirst().first { $0.lowercased().hasPrefix("content-length:") }.flatMap { Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) }
+            guard let size, size > 0, size < 20_000_000_000 else { return reply("411 Length Required", "text/plain", Data("No length".utf8)) }
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("notch-\(UUID().uuidString)")
+            FileManager.default.createFile(atPath: tmp.path, contents: nil)
+            (name, left, part, out) = (n, size, tmp, try? FileHandle(forWritingTo: tmp))
+            take(rest)
+        }
+    }
+    private func take(_ d: Data) {
+        let d = d.prefix(left)
+        do { try out?.write(contentsOf: d) } catch { return c.cancel() }
+        left -= d.count
+        if left == 0 {
+            try? out?.close()
+            guard let p = part, let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else { return c.cancel() }
+            let to = free(dir, name)
+            do { try FileManager.default.moveItem(at: p, to: to) } catch { return c.cancel() }
+            (part, out) = (nil, nil)
+            done(to)
+            return reply("200 OK", "text/plain", Data("ok".utf8))
+        }
+        c.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { d, _, end, e in
+            guard let d, e == nil else { return self.c.cancel() }
+            if end, d.count < self.left { return self.c.cancel() }
+            self.take(d)
+        }
+    }
+    private func pump(_ f: FileHandle) {
+        guard let d = try? f.read(upToCount: 1 << 20), !d.isEmpty else { try? f.close(); return finish() }
+        c.send(content: d, completion: .contentProcessed { e in e == nil ? self.pump(f) : self.c.cancel() })
+    }
+    private func reply(_ status: String, _ type: String, _ body: Data) {
+        c.send(content: Data("HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8) + body, completion: .contentProcessed { _ in self.finish() })
+    }
+    private func finish() { c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in self.c.cancel() }) }
+    private func page() -> String {
+        func esc(_ s: String) -> String { s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: "\"", with: "&quot;") }
+        let list = files.enumerated().map { "<a href=\"/\(token)/\($0)\">\(esc($1.lastPathComponent))</a>" }.joined()
+        return """
+        <!doctype html><meta name=viewport content="width=device-width"><title>Dynamic Notch</title>
+        <style>body{font:17px -apple-system,sans-serif;background:#0c0c0c;color:#eee;margin:24px}a,label{display:block;background:#1c1c1e;color:#eee;text-decoration:none;padding:16px;border-radius:14px;margin:10px 0;overflow-wrap:anywhere}label{background:#2b6cd4;text-align:center}input{display:none}</style>
+        <h2>Dynamic Notch</h2>\(list)<label>Send files to the Mac<input type=file multiple id=f></label><p id=s></p>
+        <script>f.onchange=async()=>{for(const x of f.files){s.textContent='Sending '+x.name;try{const r=await fetch('/\(token)/up?name='+encodeURIComponent(x.name),{method:'POST',body:x});s.textContent=r.ok?x.name+' arrived':'That did not work'}catch(e){s.textContent='That did not work'}}}</script>
+        """
+    }
+}
+/// A name that is not taken yet: "a.txt", "a 2.txt".
+func free(_ dir: URL, _ name: String) -> URL {
+    let n = name as NSString
+    var u = dir.appendingPathComponent(name), i = 2
+    while FileManager.default.fileExists(atPath: u.path) {
+        u = dir.appendingPathComponent(n.pathExtension.isEmpty ? "\(name) \(i)" : "\(n.deletingPathExtension) \(i).\(n.pathExtension)")
+        i += 1
+    }
+    return u
+}
+
+@MainActor final class Calls: ObservableObject {
+    @Published var mic = false, camera = false, muted = false
+    @Published var preview: AVCaptureSession?
+    @Published var denied = false
+    func look() {
+        (mic, muted) = (Sound.mic.inUse, Sound.mic.isMuted || Sound.mic.level == 0)
+        camera = preview == nil && Self.cameraInUse
+    }
+    private var before = 0.75
+    func toggleMute() {
+        let m = Sound.mic, on = !(m.isMuted || m.level == 0)
+        // Some microphones have no switch, so their level goes to nothing instead.
+        if !m.mute(on) {
+            if on { before = m.level ?? 0.75 }
+            m.set(on ? 0 : max(before, 0.3))
+        }
+        look()
+    }
+    func toggleCamera() {
+        if let p = preview { DispatchQueue.global().async { p.stopRunning() }; preview = nil; return }
+        AVCaptureDevice.requestAccess(for: .video) { ok in
+            DispatchQueue.main.async {
+                self.denied = !ok
+                let s = AVCaptureSession()
+                guard ok, let d = AVCaptureDevice.default(for: .video), let i = try? AVCaptureDeviceInput(device: d), s.canAddInput(i) else { return }
+                s.addInput(i)
+                self.preview = s
+                DispatchQueue.global().async { s.startRunning() }
+            }
+        }
+    }
+    func close() { if preview != nil { toggleCamera() } }
+    private static var cameraInUse: Bool {
+        func a(_ s: Int) -> CMIOObjectPropertyAddress { CMIOObjectPropertyAddress(mSelector: CMIOObjectPropertySelector(s), mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal), mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain)) }
+        var list = a(kCMIOHardwarePropertyDevices), n: UInt32 = 0, used: UInt32 = 0
+        guard CMIOObjectGetPropertyDataSize(CMIOObjectID(kCMIOObjectSystemObject), &list, 0, nil, &n) == 0, n > 0 else { return false }
+        var ids = [CMIOObjectID](repeating: 0, count: Int(n) / MemoryLayout<CMIOObjectID>.size)
+        guard CMIOObjectGetPropertyData(CMIOObjectID(kCMIOObjectSystemObject), &list, 0, nil, n, &used, &ids) == 0 else { return false }
+        return ids.contains { d in
+            var (p, v, m) = (a(kCMIODevicePropertyDeviceIsRunningSomewhere), UInt32(0), UInt32(0))
+            return CMIOObjectGetPropertyData(d, &p, 0, nil, 4, &m, &v) == 0 && v != 0
+        }
+    }
+}

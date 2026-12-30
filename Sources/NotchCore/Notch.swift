@@ -1,0 +1,115 @@
+import Foundation
+
+/// Where the camera notch is, and how large the island is in each state. All in points.
+public struct NotchPlace: Equatable {
+    public var screen: CGRect
+    public var notch: CGSize
+    public var real: Bool
+
+    /// `left` and `right` are the free areas beside the notch, as macOS gives them.
+    public init(screen: CGRect, topInset: CGFloat, left: CGRect?, right: CGRect?) {
+        self.screen = screen
+        if topInset > 0, let l = left, let r = right, r.minX > l.maxX {
+            notch = CGSize(width: r.minX - l.maxX, height: topInset)
+            real = true
+        } else {
+            // A screen without a notch gets a stand-in of the usual size.
+            notch = CGSize(width: 185, height: 32)
+            real = false
+        }
+    }
+    public var notchRect: CGRect {
+        CGRect(x: screen.midX - notch.width / 2, y: screen.maxY - notch.height, width: notch.width, height: notch.height)
+    }
+    /// One side piece for the volume and brightness display, in proportion to the notch.
+    public var wing: CGFloat { (notch.width * 0.41).rounded().clamped(70, 90) }
+    /// Resting: a hair smaller than the notch, so that nothing peeks out around it.
+    public var idle: CGSize { CGSize(width: notch.width - 4, height: notch.height - 1) }
+    public var wide: CGSize { CGSize(width: notch.width + wing * 2, height: notch.height) }
+}
+
+public extension Comparable {
+    func clamped(_ a: Self, _ b: Self) -> Self { min(max(self, a), b) }
+}
+
+public enum MediaKey: Int {
+    case volumeUp = 0, volumeDown = 1, brightnessUp = 2, brightnessDown = 3, mute = 7
+    public var isVolume: Bool { self == .volumeUp || self == .volumeDown || self == .mute }
+
+    /// The key inside the data of a system event, and whether it goes down.
+    public static func decode(data1: Int) -> (key: MediaKey, down: Bool)? {
+        guard let k = MediaKey(rawValue: (data1 >> 16) & 0xFFFF) else { return nil }
+        return (k, (data1 >> 8) & 0xFF == 0x0A)
+    }
+    /// Brightness keys can also arrive as ordinary keys.
+    public static func decode(keyCode: Int) -> MediaKey? {
+        [144: .brightnessUp, 145: .brightnessDown][keyCode]
+    }
+}
+
+/// The next level on a scale of 16 steps, or 64 with Option and Shift, like macOS itself.
+public func step(_ level: Double, up: Bool, fine: Bool) -> Double {
+    let n = fine ? 64.0 : 16.0
+    let at = level * n
+    let next = up ? (at + 0.01).rounded(.down) + 1 : (at - 0.01).rounded(.up) - 1
+    return (next / n).clamped(0, 1)
+}
+
+/// What a trackpad gesture meant for the Dock says about changing desktops.
+public enum Swipe: Equatable {
+    case began, moved, ended
+    /// `motion` 1 is sideways between desktops, 2 is up or down for Mission Control.
+    public static func decode(hidType: Int64, motion: Int64, phase: Int64) -> Swipe? {
+        guard hidType == 23, motion == 1 || motion == 2 else { return nil }
+        switch phase {
+        case 1: return .began
+        case 2: return .moved
+        case 4, 8: return .ended
+        default: return nil
+        }
+    }
+    /// Control with an arrow moves between desktops, and up or down opens Mission Control.
+    public static func isShortcut(keyCode: Int, control: Bool, others: Bool) -> Bool {
+        (control && !others && (123...126).contains(keyCode)) || keyCode == 160
+    }
+}
+
+/// Hidden from the first sign of a swipe until the new desktop has settled.
+public struct Vanish {
+    public private(set) var until: Double?
+    public init() {}
+    public var hidden: Bool { until != nil }
+    public mutating func sign(_ s: Swipe, now: Double) {
+        switch s {
+        // Fingers can rest in the middle of a swipe, so this waits long for the end.
+        case .began, .moved: until = now + 2
+        case .ended: until = now + 0.55
+        }
+    }
+    public mutating func shortcut(now: Double) { until = max(until ?? 0, now + 0.8) }
+    public mutating func arrived(now: Double) { until = now + 0.25 }
+    /// True at the moment it may come back.
+    public mutating func tick(now: Double) -> Bool {
+        guard let u = until, now >= u else { return false }
+        until = nil
+        return true
+    }
+}
+
+/// Decides when the mouse opens and closes the panel.
+public struct Hover {
+    public static let openAfter = 0.08, closeAfter = 0.2
+    private var since: Double?
+    public init() {}
+    public mutating func tick(open: Bool, inside: Bool, held: Bool, now: Double) -> Bool? {
+        if open == inside || (open && held) {
+            since = nil
+            return nil
+        }
+        let t = since ?? now
+        since = t
+        guard now - t >= (open ? Self.closeAfter : Self.openAfter) else { return nil }
+        since = nil
+        return !open
+    }
+}

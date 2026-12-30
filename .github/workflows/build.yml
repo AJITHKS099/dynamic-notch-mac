@@ -1,0 +1,34 @@
+name: Build
+on:
+  push:
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: bash build.sh
+      - name: Tests
+        run: swift test 2>&1 | tail -30
+        shell: bash -eo pipefail {0}
+      - name: Trial in the running app
+        if: success() || failure()
+        run: |
+          export NOTCH_HOME="$RUNNER_TEMP/home"
+          perl -e 'alarm 80; exec @ARGV' "build/Dynamic Notch.app/Contents/MacOS/DynamicNotch" --trial
+      - name: Pictures
+        if: success() || failure()
+        run: perl -e 'alarm 80; exec @ARGV' "build/Dynamic Notch.app/Contents/MacOS/DynamicNotch" --snapshot build/pictures
+      - uses: actions/upload-artifact@v4
+        if: success() || failure()
+        with:
+          name: mac
+          path: |
+            build/Dynamic-Notch-Mac.zip
+            build/pictures
+          retention-days: 14
