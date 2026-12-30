@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Where the camera notch is, and how large the island is in each state. All in points.
