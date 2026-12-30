@@ -17,3 +17,7 @@ Song title, artist and length go to lrclib.net for lyrics, and the city you type
 ## Build
 
 `bash build.sh` on a Mac with Xcode. The app lands in `build/`.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
