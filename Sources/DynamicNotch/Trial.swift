@@ -23,13 +23,28 @@ import SwiftUI
         print(m.details)
         check(i.panel.isVisible && i.panel.level.rawValue > 25, "the window is up, above the menu bar")
         check(abs(i.panel.frame.maxY - m.place.screen.maxY) < 0.5 && abs(i.panel.frame.midX - m.place.notchRect.midX) < 0.5, "it sits on the notch")
-        check(m.body == m.place.idle && i.panel.ignoresMouseEvents, "at rest it has the notch's size and lets clicks through")
+        check(m.body == m.rest && i.panel.ignoresMouseEvents, "at rest it has the notch's size and lets clicks through")
 
         i.show(Hud(kind: .volume, level: 0.5))
         wait(0.5)
         check(m.body == m.place.wide, "volume widens it sideways only")
         wait(1.8)
-        check(m.body == m.place.idle, "and it goes back")
+        check(m.body == m.rest, "and it goes back")
+        let calm = Signals(plugged: false, battery: 0.5, saver: false, micOff: false, wifi: true)
+        i.heard(calm)
+        i.focus(true)
+        check(m.hud?.kind == .focus && m.hud?.text == "On", "Do Not Disturb shows beside the notch")
+        i.focus(false)
+        check(m.hud?.text == "Off", "and that it is off again")
+        var charged = calm; charged.plugged = true
+        i.heard(charged)
+        check(m.hud?.kind == .power, "so does the charger")
+        let real = Signals.read()
+        print("Signals now: \(real)")
+        wait(2.8)
+        // Whatever is tried here is put back.
+        let (loud, quiet, bright) = (Sound.out.level, Sound.out.isMuted, Brightness.level)
+        func restore() { if let l = loud { Sound.out.set(l); Sound.out.mute(quiet) }; if let b = bright { Brightness.set(b) } }
         if Sound.out.settable {
             Sound.out.set(0.5)
             i.key(.volumeUp, fine: false)
@@ -71,8 +86,43 @@ import SwiftUI
             }
         } else { print("SKIP no accessibility permission here, so keys are not caught") }
 
+        m.tab = .controls
         i.setOpen(true)
         i.mouse = { CGPoint(x: m.place.screen.midX, y: m.place.screen.maxY - 60) }
+        wait(0.8)
+        func pads(_ v: NSView) -> [Grip.Pad] { (v as? Grip.Pad).map { [$0] } ?? v.subviews.flatMap(pads) }
+        for p in i.panel.contentView.map(pads) ?? [] {
+            func level() -> Double { p.name == "Sound" ? Sound.out.level ?? -1 : Brightness.level ?? -1 }
+            func click(_ x: Double) -> NSEvent { NSEvent.mouseEvent(with: .leftMouseDown, location: p.convert(CGPoint(x: p.bounds.width * x, y: p.bounds.height * x), to: nil), modifierFlags: [], timestamp: 0, windowNumber: i.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)! }
+            // Through the window, so that anything lying on top would show.
+            i.panel.sendEvent(click(0.5))
+            wait(0.8)
+            let a = level()
+            check(abs(a - 0.5) < 0.06, "\(p.name): a click in the middle sets one half (\(a))")
+            if let c = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 5, wheel2: 0, wheel3: 0), let e = NSEvent(cgEvent: c) {
+                p.scrollWheel(with: e)
+                wait(0.8)
+                let up = scrollStep(dx: 0, dy: e.scrollingDeltaY, precise: e.hasPreciseScrollingDeltas, inverted: e.isDirectionInvertedFromDevice) > 0
+                check(up ? level() > a + 0.01 : level() < a - 0.01, "\(p.name): scrolling moves it (\(a) to \(level()))")
+            }
+        }
+        check(pads(i.panel.contentView!).count == (Sound.out.settable ? 1 : 0) + (Brightness.level != nil ? 1 : 0), "a slider for each thing that can be set")
+        restore()
+        if !m.allowed, Sound.out.settable {
+            i.setOpen(false); wait(1.5)
+            Sound.out.set(0.3); wait(0.6); Sound.out.set(0.4); wait(0.5)
+            check(m.hud?.kind == .volume, "a volume change shows even without the permission")
+            Brightness.set(0.6); wait(1); Brightness.set(0.7); wait(0.5)
+            check(m.hud?.kind == .brightness, "and so does the brightness")
+            restore(); wait(2); i.setOpen(true); wait(0.5)
+        }
+        let off = m.calls.muted
+        m.calls.look()
+        let was = m.calls.muted
+        m.calls.toggleMute(); wait(0.3); m.calls.look()
+        check(m.calls.muted != was, "the microphone switches (was \(off))")
+        m.calls.toggleMute(); wait(0.3); m.calls.look()
+        check(m.calls.muted == was, "and back")
         wait(0.5)
         i.sign(.swipe(.began))
         check(i.panel.alphaValue == 0 && !m.open, "a swipe hides it in the same moment")
@@ -81,15 +131,63 @@ import SwiftUI
         i.sign(.swipe(.ended))
         i.mouse = { CGPoint(x: 100, y: 100) }
         wait(0.9)
-        check(i.panel.alphaValue == 1 && m.body == m.place.idle, "and comes back at rest")
+        check(i.panel.alphaValue == 1 && m.body == m.rest, "and comes back at rest")
 
         i.mouse = { CGPoint(x: m.place.screen.midX, y: m.place.screen.maxY - 5) }
         i.track()
         wait(0.6)
-        check(m.open && !i.panel.ignoresMouseEvents, "the mouse opens it")
+        if Spaces.fullscreen { check(!m.open, "the mouse does not open it over a fullscreen app") } else { check(m.open && !i.panel.ignoresMouseEvents, "the mouse opens it") }
         i.mouse = { CGPoint(x: 100, y: 100) }
         wait(0.7)
         check(!m.open && i.panel.ignoresMouseEvents, "and leaving closes it")
+
+        var words: [LyricLine] = [], end = false
+        Task {
+            let n = songNames(title: "Katy Perry - Harleys In Hawaii (Official)", artist: "KatyPerryVEVO", browser: true)
+            words = (try? await Media.lyrics(SongSearch(raw: "Katy Perry - Harleys In Hawaii (Official)", title: n.title, artist: n.artist), 194))?.0 ?? []
+            end = true
+        }
+        for _ in 0..<80 where !end { wait(0.1) }
+        check(words.count > 20, "lyrics are found for a video in a browser (\(words.count) lines)")
+        m.config.lyrics = true
+        i.setOpen(false)
+        m.media.now = Media.Now(title: "x", artist: "y", duration: 100, elapsed: 1, at: Date(), playing: true)
+        m.media.lines = [LyricLine(at: 0, text: "la")]
+        if !Spaces.fullscreen {
+            let n = m.place.notchRect, w = NSWindow(contentRect: CGRect(x: n.minX, y: n.minY - 200, width: 300, height: 190), styleMask: [.borderless], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            // Above all others, so that only this one counts.
+            w.level = .floating
+            w.level = .normal
+            w.backgroundColor = .darkGray
+            w.setFrame(CGRect(x: n.midX - 300, y: n.minY - 300, width: 600, height: 300), display: true)
+            w.orderFrontRegardless(); wait(3.6)
+            if Behind.allowed { check(!m.covered && m.singing, "the lyrics stay over a plain part of a window") } else { check(m.covered, "the lyrics fold away over a window"); print("SKIP no Screen Recording permission, so plain areas cannot be told from text") }
+            let l = NSTextField(labelWithString: "Some words in a window that matter and must stay readable")
+            (l.font, l.textColor) = (.systemFont(ofSize: 13), .white)
+            l.frame = CGRect(x: 120, y: 274, width: 400, height: 18)
+            w.contentView?.addSubview(l); wait(2)
+            check(m.covered && !m.singing, "they fold away over text")
+            w.close(); wait(1.2)
+            print("Without that window: \(m.covered ? "folded, another window is there" : "lyrics show")")
+        } else { print("SKIP a fullscreen app is on show, so the lyrics are hidden anyway") }
+        m.config.lyrics = false
+        do {
+            let f = Media(), t = Date()
+            f.now = Media.Now(title: "Trial", artist: "Me", duration: 200, elapsed: 30, at: t, playing: true)
+            f.syncs.add(Sync(song: Syncs.key("Trial", "Me", 200), title: "Trial", artist: "Me", shift: 0, lines: [LyricLine(at: 10, text: "a"), LyricLine(at: 20, text: "b")]))
+            f.read(["title": "Trial", "artist": "Me", "duration": 200.4, "elapsed": 30.0, "at": t.timeIntervalSince1970, "playing": true])
+            check(f.lines.map(\.at) == [10, 20], "a song in the log needs no search")
+            f.sync(line: 1, at: t)
+            check(abs(f.lines[1].at - 29.75) < 0.01 && abs(f.lines[0].at - 19.75) < 0.01, "a sync moves all lines alike: \(f.lines.map(\.at))")
+            check(abs((Syncs().latest("Trial", "Me", 200)?.shift ?? 0) - 9.75) < 0.01 && Syncs().latest("Trial", "Me", 230) == nil, "it is remembered after a restart, for this recording only")
+            f.forget(f.syncs.all[0])
+            check(f.lines.map(\.at) == [10, 20], "taking it back restores the times")
+        }
+        let done = Agent(id: "x", kind: .codex, mood: .done, title: "", project: "", detail: "", since: Date(), pid: nil)
+        m.putAway([done])
+        var again = done; again.mood = .needs
+        check(m.shown([done]).isEmpty && m.shown([again]).count == 1, "a removed agent message stays away until something new happens")
 
         wait(1)
         check(m.media.works, "the music reader runs inside perl")
@@ -99,6 +197,7 @@ import SwiftUI
         let a = dir.appendingPathComponent("Größe 1.bin"), bytes = Data((0..<3_000_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
         try? bytes.write(to: a)
         var received: URL?
+        let z0 = dir.appendingPathComponent("other.png")
         m.phone.got = { received = $0 }
         m.phone.start([a])
         wait(1)
@@ -129,6 +228,34 @@ import SwiftUI
             check(p.terminationStatus == 0, "the ZIP is sound")
         } else { check(false, "the ZIP is made") }
 
+        let c = Catcher(), drop = dir.appendingPathComponent("drop")
+        try? FileManager.default.removeItem(at: drop)
+        try? FileManager.default.createDirectory(at: drop, withIntermediateDirectories: true)
+        var caught: [String] = []
+        c.got = { caught.append($0.lastPathComponent) }
+        try? bytes.write(to: drop.appendingPathComponent("Screenshot old.png"))
+        c.look([drop]); wait(0.3)
+        for n in ["Screenshot 1.png", "Screen Recording 1.mov", "holiday.png", "from phone.heic"] { try? Data("x".utf8).write(to: drop.appendingPathComponent(n)) }
+        let mark = "0081;65f;sharingd;ABC"
+        setxattr(drop.appendingPathComponent("from phone.heic").path, "com.apple.quarantine", mark, mark.utf8.count, 0, 0)
+        c.look([drop]); wait(0.3)
+        check(caught.sorted() == ["Screen Recording 1.mov", "Screenshot 1.png", "from phone.heic"], "new captures and AirDrop files are caught, others are not: \(caught)")
+        let shot = drop.appendingPathComponent("Screenshot 1.png"), film = drop.appendingPathComponent("Screen Recording 1.mov"), phone = drop.appendingPathComponent("from phone.heic")
+        (m.config.shelf, m.config.clips) = ([], [])
+        for f in [shot, film, phone, shot] { m.caught(f) }
+        check(m.config.clips.map { $0.files } == [[shot]] && m.config.shelf == [phone, film], "a screenshot goes to the clipboard tab, the rest to the shelf")
+        check((Clips.parcel(m.config.clips[0]).first as? NSURL)?.path == shot.path && Clips.parcel(Clip(kind: .text, text: "hi")).first as? NSString == "hi", "both can be dragged out")
+        m.clips.remove(m.config.clips[0], m)
+        check(m.config.clips.isEmpty && FileManager.default.fileExists(atPath: shot.path), "removing its card leaves the screenshot's file alone")
+        var icons: [String: CGFloat] = [:], left = Config().sites.count
+        for s in Config().sites { Task { if let i = await SiteIcons.fetch(URL(string: s.url)!) { icons[s.name] = i.1.representations.map { CGFloat($0.pixelsWide) }.max() ?? 0 }; left -= 1 } }
+        for _ in 0..<150 where left > 0 { wait(0.1) }
+        check(icons.count == Config().sites.count, "the sites' own icons are found: \(icons)")
+        check(NSImage(named: NSImage.bluetoothTemplateName) != nil, "macOS has the Bluetooth sign")
+        m.config.shelf = []
+        m.shelve(a); m.shelve(z0); m.shelve(a)
+        check(m.config.shelf == [a, z0], "the shelf keeps the newest first and nothing twice")
+
         m.config.todos = [Todo(text: "x")]
         m.saveNow()
         check(Store.load() == m.config, "settings survive a restart")
@@ -137,12 +264,14 @@ import SwiftUI
         let s = StatsReader(); _ = s.read(); wait(0.5)
         let r = s.read()
         check(r.memory > 0.05 && r.memory < 1 && r.disk > 0, "stats: \(r)")
+        check(r.chip.map { $0 > 15 && $0 < 115 } == true, "the chip's temperature is read: \(r.chip ?? -1)")
         var u = rusage(); getrusage(RUSAGE_SELF, &u)
         let c0 = Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6
         wait(5)
         getrusage(RUSAGE_SELF, &u)
         let c1 = Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6
         print(String(format: "At rest: %.2f%% of one core (with the trial's own loop), %.0f MB at most", (c1 - c0) / 5 * 100, Double(u.ru_maxrss) / 1e6))
+        restore()
         m.media.stop()
         print(bad == 0 ? "ALL GOOD" : "\(bad) FAILED")
         exit(bad == 0 ? 0 : 1)
@@ -159,8 +288,8 @@ import SwiftUI
         }
         m.allowed = true
         i.panel.orderFrontRegardless()
-        func shot(_ name: String) {
-            wait(0.9)
+        func shot(_ name: String, after: Double = 0.9) {
+            wait(after)
             guard let v = i.panel.contentView, let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
             v.cacheDisplay(in: v.bounds, to: r)
             let b = v.bounds, out = NSImage(size: b.size, flipped: false) { _ in
@@ -177,22 +306,58 @@ import SwiftUI
             if let t = out.tiffRepresentation, let p = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) { try? p.write(to: dir.appendingPathComponent(name + ".png")) }
         }
         shot("01-rest")
+        m.gaps = (50, 44); m.media.now = Media.Now(title: "Harleys In Hawaii", artist: "Katy Perry", duration: 9, playing: true); shot("30-tight"); m.gaps = (20, 300); shot("31-no-left"); m.gaps = nil; m.media.now = nil
+        wait(1)
+        for (n, t) in [("a", 0.04), ("b", 0.04), ("c", 0.06)] { if n == "a" { i.show(Hud(kind: .volume, level: 0.62)) }; shot("40-out-" + n, after: t) }
+        shot("02-volume", after: 0.5)
+        wait(0.45)
+        for n in ["a", "b", "c"] { shot("41-in-" + n, after: 0.05) }
         m.hud = Hud(kind: .volume, level: 0.62); shot("02-volume")
         m.hud = Hud(kind: .volume, level: 0.4, muted: true); shot("03-muted")
         m.hud = Hud(kind: .brightness, level: 1); shot("04-brightness")
+        for (n, h) in [("focus", Hud(kind: .focus, text: "On")), ("charging", Hud(kind: .power, level: 0.64)), ("headphones", Hud(kind: .headphones, level: 0.8)), ("connected", Hud(kind: .headphones, text: "Connected")), ("mic", Hud(kind: .mic, muted: true, text: "Off")), ("unplugged", Hud(kind: .power, muted: true, text: "Unplugged"))] { m.hud = h; shot("20-" + n) }
         m.hud = nil; m.notice = "Call mum"; shot("05-notice"); m.notice = nil
         let art = NSImage(size: CGSize(width: 200, height: 200), flipped: false) { r in NSGradient(colors: [.systemPurple, .systemPink, .systemOrange])!.draw(in: r, angle: 90); return true }
         (m.media.art, m.media.tint) = (art, Media.tint(art))
         m.media.now = Media.Now(title: "Neon Harbor", artist: "Kavi Rao", duration: 212, elapsed: 102, at: Date(), playing: true)
-        m.config.sideMusic = true; shot("06-side-music"); m.config.sideMusic = false
+        shot("06-song")
+        for b in Beat.allCases { m.config.beat = b; shot("60-" + b.rawValue, after: b == .bars ? 0.9 : 0.3) }
+        m.config.beat = .bars
+        m.media.lines = parseLRC("[01:30]This is the line being sung right now\n[02:55]Next"); m.config.lyrics = true; shot("07-lyric")
+        m.media.lines = [LyricLine(at: 0, text: "മലരേ നിന്നെ കാണാതിരുന്നാൽ മിഴിവേകിയ നിറമെല്ലാം മായുന്ന പോലെ")]; shot("51-malayalam")
+        m.media.lines = [LyricLine(at: 100, text: "Don't let him in, don't let him in, don't, don't let him in tonight, my love"), LyricLine(at: 108, text: "Next")]
+        for (n, at) in [("a", 100.0), ("b", 103.0), ("c", 106.0)] { m.media.now?.elapsed = at; m.media.now?.at = Date(); shot("50-sung-" + n, after: 0.4) }
+        m.media.now?.elapsed = 102; m.media.now?.at = Date(); m.config.lyrics = false
+        m.widgets.timerEnd = Date().addingTimeInterval(299); shot("08-song-timer"); m.media.now?.playing = false; shot("09-timer"); m.widgets.timerEnd = nil
         m.media.lines = parseLRC("[01:30]City lights are humming low\n[01:41]This is the line being sung right now\n[01:55]A much longer sample line that keeps going\n[02:05]And one more")
-        m.agents.all = [Agent(id: "1", codex: false, mood: .needs, title: "Fix tax rounding at checkout", project: "storefront", detail: "Allow Bash?", since: Date().addingTimeInterval(-70), pid: nil), Agent(id: "2", codex: true, mood: .works, title: "Codex", project: "site", detail: "Editing files", since: Date().addingTimeInterval(-260), pid: nil), Agent(id: "3", codex: false, mood: .done, title: "Rate limits for the public API", project: "api", detail: "Finished", since: Date(), pid: nil)]
+        m.agents.all = [Agent(id: "1", kind: .claude, mood: .needs, title: "Fix tax rounding at checkout", project: "storefront", detail: "Allow Bash?", since: Date().addingTimeInterval(-70), pid: nil), Agent(id: "2", kind: .codex, mood: .works, title: "Codex", project: "site", detail: "Editing files", since: Date().addingTimeInterval(-260), pid: nil), Agent(id: "3", kind: .antigravity, mood: .done, title: "Antigravity", project: "", detail: "Finished", since: Date(), pid: nil)]
         m.config.shelf = ["Sunset over sea.png", "Invoice.pdf", "Brand kit.zip", "Notes.txt"].map { dir.appendingPathComponent($0) }
         m.config.clips = [Clip(kind: .text, text: "The build is green: 142 tests, 38 s. Ship it after lunch, and tell the team the new notes are up."), Clip(kind: .link, text: "https://github.com"), Clip(kind: .colour, text: "#E8467A"), Clip(kind: .files, files: m.config.shelf)]
         m.config.todos = [Todo(text: "Send the invoice"), Todo(text: "Book the dentist")]
         m.open = true
+        for s in m.config.sites { SiteIcons.shared.want(s) }
+        wait(6)
         for t in Tab.allCases { m.tab = t; shot("10-" + t.rawValue) }
+        // No player listens to a sample, so this can press for real.
+        m.tab = .music
+        wait(0.6)
+        for y in [174.0, 194, 212] {
+            m.media.now?.elapsed = 102
+            for k in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let e = NSEvent.mouseEvent(with: k, location: CGPoint(x: 240, y: 430 - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: i.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { i.panel.sendEvent(e) }
+                wait(0.1)
+            }
+            print("A click at \(Int(y)) goes to \(m.media.now?.elapsed ?? -1)")
+        }
+        shot("16-after-click")
+        m.media.syncs.add(Sync(song: "x|y|1", title: "Malare", artist: "Vijay Yesudas", shift: 8.4, lines: []))
+        m.media.syncs.add(Sync(song: "x|y|2", title: "Kesariya", artist: "Arijit Singh", shift: -1.2, lines: []))
+        let log = ImageRenderer(content: SyncLog(media: m.media, syncs: m.media.syncs, shown: true).buttonStyle(.plain).foregroundStyle(.white).padding(14).frame(width: 500).background(.black))
+        log.scale = 2
+        if let t = log.nsImage?.tiffRepresentation, let p = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) { try? p.write(to: dir.appendingPathComponent("19-sync-log.png")) }
+        m.media.syncing = true; shot("17-syncing"); m.media.syncing = false; m.media.loose = true; shot("18-loose"); m.media.loose = false
+        m.tab = .music; wait(0.4); WidgetsPage.first = 1; m.tab = .widgets; shot("15-stats"); WidgetsPage.first = 0
         m.hud = Hud(kind: .volume, level: 0.3); shot("11-volume-while-open"); m.hud = nil
-        m.settings = true; shot("12-settings"); m.allowed = false; shot("13-permission")
+        m.media.lines = []; m.tab = .music; shot("14-music-plain"); m.settings = true; shot("12-settings"); m.allowed = false; shot("13-permission")
     }
 }

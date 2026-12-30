@@ -9,9 +9,40 @@ public func classify(_ s: String) -> ClipKind {
     return .text
 }
 
-public struct LyricLine: Equatable {
+/// The icons a web page names for itself, the best first.
+public func siteIcons(_ html: String, base: URL) -> [URL] {
+    let ns = html as NSString, all = NSRange(location: 0, length: ns.length)
+    guard let links = try? NSRegularExpression(pattern: "<link\\b[^>]*>", options: .caseInsensitive) else { return [] }
+    var found: [(URL, Int)] = []
+    for m in links.matches(in: html, range: all) {
+        let tag = ns.substring(with: m.range)
+        func value(_ k: String) -> String? {
+            guard let re = try? NSRegularExpression(pattern: "\\s\(k)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", options: .caseInsensitive),
+                  let x = re.firstMatch(in: tag, range: NSRange(location: 0, length: (tag as NSString).length)) else { return nil }
+            return (1...3).map { x.range(at: $0) }.first { $0.location != NSNotFound }.map { (tag as NSString).substring(with: $0) }
+        }
+        let rel = (value("rel") ?? "").lowercased()
+        // A mask icon is only an outline.
+        guard rel.contains("icon"), !rel.contains("mask-icon"), let h = value("href"), !h.hasPrefix("data:"),
+              let u = URL(string: h.replacingOccurrences(of: "&amp;", with: "&"), relativeTo: base)?.absoluteURL, ["http", "https"].contains(u.scheme) else { continue }
+        let size = value("sizes").flatMap { Int($0.lowercased().prefix { $0.isNumber }) }
+        found.append((u, size.map { min($0, 256) } ?? (rel.contains("apple-touch") || rel.contains("fluid") ? 180 : u.pathExtension == "svg" ? 100 : 16)))
+    }
+    return found.enumerated().sorted { ($1.element.1, $0.offset) < ($0.element.1, $1.offset) }.map(\.element.0)
+}
+
+/// How far a line that is too long has moved on, 0 to 1. It keeps pace with the singing and rests at both ends.
+public func sungPart(line: LyricLine, next: Double?, at: Double) -> Double {
+    // Before a long pause the words are over well ahead of the next line.
+    let whole = min((next ?? .infinity) - line.at, 2 + Double(line.text.count) * 0.12)
+    guard whole > 0 else { return 0 }
+    return (((at - line.at) / whole - 0.12) / 0.7).clamped(0, 1)
+}
+
+public struct LyricLine: Equatable, Codable {
     public var at: Double
     public var text: String
+    public init(at: Double, text: String) { (self.at, self.text) = (at, text) }
 }
 /// Timed lyrics as lrclib gives them, in order.
 public func parseLRC(_ s: String) -> [LyricLine] {
@@ -30,8 +61,63 @@ public func parseLRC(_ s: String) -> [LyricLine] {
 }
 /// "Song (Official Video)" is looked up as "Song".
 public func plainTitle(_ t: String) -> String {
-    let s = t.replacingOccurrences(of: "\\s*[\\(\\[][^\\)\\]]*(official|video|audio|lyric|remaster|visuali[sz]er|HD|4K|feat\\.?|ft\\.?)[^\\)\\]]*[\\)\\]]", with: "", options: [.regularExpression, .caseInsensitive])
+    let s = t.replacingOccurrences(of: "\\s*[\\(\\[][^\\)\\]]*(official|video|audio|lyric|from |remaster|visuali[sz]er|HD|4K|feat\\.?|ft\\.?)[^\\)\\]]*[\\)\\]]", with: "", options: [.regularExpression, .caseInsensitive])
+        // "Bindaas Full Video Song" is "Bindaas".
+        .replacingOccurrences(of: "(?<=[^\\s|])(\\s+(full|official|lyrical|lyrics?|video|audio|4k|hd))+(\\s+songs?(\\s+(hd|4k|8k|uhd))*)?\\s*(?=$|\\|)", with: " ", options: [.regularExpression, .caseInsensitive])
+        .replacingOccurrences(of: "\\s+[-–—]\\s*$", with: "", options: .regularExpression)
     return s.trimmingCharacters(in: .whitespaces).isEmpty ? t : s.trimmingCharacters(in: .whitespaces)
+}
+
+/// The song and who sings it. Videos in a browser are called "Artist - Song (Official Video)" by "ArtistVEVO".
+public func songNames(title: String, artist: String, browser: Bool) -> (title: String, artist: String) {
+    func bare(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+    func first(_ s: String) -> String { plainTitle(s.components(separatedBy: " | ")[0]) }
+    // Film songs put the film and its people behind bars: "Malare Video Song | Premam | Nivin Pauly".
+    let head = browser ? title.components(separatedBy: CharacterSet(charactersIn: "|｜")).map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? title : title
+    let t = plainTitle(head)
+    var a = artist.replacingOccurrences(of: "(\\s*-\\s*Topic|\\s*VEVO)$", with: "", options: [.regularExpression, .caseInsensitive]).trimmingCharacters(in: .whitespaces)
+    // VEVO writes "KatyPerry" as one word.
+    if a != artist, !a.contains(" ") { a = a.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression) }
+    guard let r = t.range(of: "\\s+[-–—|]\\s+", options: .regularExpression) else { return (t, a) }
+    let left = String(t[..<r.lowerBound]).trimmingCharacters(in: .whitespaces), right = String(t[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+    let (l, k, w) = (bare(left), bare(right), bare(a))
+    guard !l.isEmpty, !k.isEmpty else { return (t, a) }
+    if !w.isEmpty, l.contains(w) || (w.contains(l) && l.count > 2) { return (first(right), left) }
+    if !w.isEmpty, k.hasPrefix(w) { return (left, a) }
+    // "Song - Remastered 2011" is a song with a note, not an artist with a song.
+    if browser {
+        if SongSearch.bare(right).isEmpty { return (left, a) }
+        // "Kesariya - Brahmastra" by a film label is a song and its film, "JAILER - Hukum Lyric Video" the other way round.
+        let video = "(?i)\\b(video|songs?|lyrics?|lyrical)\\b", cut = head.range(of: "\\s+[-–—]\\s+", options: .regularExpression)
+        let (one, two) = cut.map { (String(head[..<$0.lowerBound]), String(head[$0.upperBound...])) } ?? (left, right)
+        let first = one.range(of: video, options: .regularExpression) != nil, second = two.range(of: video, options: .regularExpression) != nil
+        let film = a.range(of: "(?i)t-series|sony music (india|south)|think music|saregama|zee music|tips official|sun tv|aditya music|geetha arts|yrf|muzik247|goodwill|satyam|wunderbar|eros now", options: .regularExpression) != nil
+        if !second, film || first { return (SongSearch.bare(left), a) }
+    }
+    if right.range(of: "remaster|remix|version|edit\\b|live\\b|mono\\b|stereo|acoustic|instrumental", options: [.regularExpression, .caseInsensitive]) != nil { return (left, a) }
+    // A video by a label: what stands before the dash is the artist.
+    return browser && !t[r].contains("|") ? (first(right), left) : (browser ? first(t) : t, a)
+}
+
+/// Follows what macOS notes about Focus: which ones are on, then that it changed.
+public struct FocusLog {
+    private var now = false
+    public init() {}
+    /// Takes one line of `log stream --style ndjson`. The new state when it changed.
+    public mutating func read(_ line: String) -> Bool? {
+        guard let d = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], let m = d["eventMessage"] as? String else { return nil }
+        if m.hasPrefix("Calculate DND state for snapshot") { now = m.contains("\"") }
+        return m.hasPrefix("State was updated: reason=") ? now : nil
+    }
+}
+
+/// How far the resting notch may reach on each side before it covers words in the menu bar.
+/// `items` are the menus and icons there, as macOS lays them out from the left.
+public func menuGaps(_ items: [CGRect], notch: CGRect) -> (left: CGFloat, right: CGFloat) {
+    let real = items.filter { $0.width > 0 && $0.width < 600 }
+    let left = real.filter { $0.midX < notch.midX }.map(\.maxX).max() ?? 0
+    let right = real.filter { $0.midX > notch.midX }.map(\.minX).min() ?? .greatestFiniteMagnitude
+    return (max(notch.minX - left - 6, 0), max(right - notch.maxX - 6, 0))
 }
 
 public struct Reminder: Codable, Equatable, Identifiable {
@@ -115,9 +201,10 @@ public struct Reminder: Codable, Equatable, Identifiable {
 
 public struct Agent: Equatable, Identifiable {
     public enum Mood: Int { case needs, works, done }
-    public var id: String, codex: Bool, mood: Mood, title: String, project: String, detail: String, since: Date, pid: Int32?
-    public init(id: String, codex: Bool, mood: Mood, title: String, project: String, detail: String, since: Date, pid: Int32?) {
-        (self.id, self.codex, self.mood, self.title, self.project, self.detail, self.since, self.pid) = (id, codex, mood, title, project, detail, since, pid)
+    public enum Kind: String, CaseIterable { case claude = "Claude", codex = "Codex", antigravity = "Antigravity" }
+    public var id: String, kind: Kind, mood: Mood, title: String, project: String, detail: String, since: Date, pid: Int32?
+    public init(id: String, kind: Kind, mood: Mood, title: String, project: String, detail: String, since: Date, pid: Int32?) {
+        (self.id, self.kind, self.mood, self.title, self.project, self.detail, self.since, self.pid) = (id, kind, mood, title, project, detail, since, pid)
     }
 }
 public enum Agents {
@@ -158,7 +245,7 @@ public enum Agents {
         let project = last(v["cwd"] as? String ?? "")
         let title = (v["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? project
         func a(_ m: Agent.Mood, _ d: String, _ t: Date) -> Agent {
-            Agent(id: id, codex: false, mood: m, title: title, project: project, detail: d, since: t, pid: (v["pid"] as? NSNumber)?.int32Value)
+            Agent(id: id, kind: .claude, mood: m, title: title, project: project, detail: d, since: t, pid: (v["pid"] as? NSNumber)?.int32Value)
         }
         switch status {
         case "waiting", "blocked":
@@ -192,6 +279,83 @@ public enum Agents {
         }
         return nil
     }
+}
+
+public extension Agents {
+    /// Antigravity's transcript: one step per line. A plain answer without a tool ends its turn.
+    static func antigravity(tail: String) -> (Agent.Mood, String)? {
+        for l in tail.split(separator: "\n").reversed() {
+            guard let d = json(l), let t = d["type"] as? String else { continue }
+            if d["source"] as? String == "SYSTEM" { continue }
+            if t == "USER_INPUT" { return (.works, "Thinking") }
+            if let c = (d["tool_calls"] as? [[String: Any]])?.last {
+                let a = (c["args"] as? [String: Any])?["toolAction"] as? String ?? ""
+                let words = a.trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
+                return (.works, words.isEmpty ? "Using \(short(c["name"] as? String ?? "a tool"))" : words)
+            }
+            if t == "PLANNER_RESPONSE" { return (.done, "Finished") }
+            switch t {
+            case "RUN_COMMAND": return (.works, "Running a command")
+            case "CODE_ACTION": return (.works, "Editing files")
+            case "VIEW_FILE", "LIST_DIRECTORY": return (.works, "Reading files")
+            case "GREP_SEARCH": return (.works, "Searching")
+            default: return (.works, "Working")
+            }
+        }
+        return nil
+    }
+}
+
+/// Notices when an agent is done or needs the person. What was so at the first look is no news.
+public struct AgentNews {
+    private var moods: [String: Agent.Mood]?
+    public init() {}
+    public mutating func look(_ all: [Agent]) -> [Agent] {
+        let old = moods
+        moods = Dictionary(all.map { ($0.id, $0.mood) }, uniquingKeysWith: { a, _ in a })
+        guard let old else { return [] }
+        return all.filter { a in
+            switch a.mood {
+            case .needs: old[a.id] != .needs
+            // One that is seen for the first time may have ended long ago.
+            case .done: old[a.id] != nil && old[a.id] != .done
+            case .works: false
+            }
+        }
+    }
+}
+public extension Agent {
+    var news: String {
+        let what = title.isEmpty || title == kind.rawValue ? "" : ": \(title)"
+        return (mood == .needs ? "\(kind.rawValue) needs you" : "\(kind.rawValue) has finished") + what
+    }
+}
+/// The battery of a Bluetooth device, from what `system_profiler -json SPBluetoothDataType` says.
+/// Of two earbuds the emptier one counts.
+public func bluetoothBattery(_ json: Data, device: String) -> Int? {
+    guard let top = try? JSONSerialization.jsonObject(with: json) as? [String: Any], let parts = top["SPBluetoothDataType"] as? [[String: Any]] else { return nil }
+    for d in parts.flatMap({ $0["device_connected"] as? [[String: Any]] ?? [] }) {
+        guard let v = d[device] as? [String: Any] else { continue }
+        return ["Main", "Left", "Right"].compactMap { (v["device_batteryLevel" + $0] as? String).flatMap { Int($0.filter(\.isNumber)) } }.min()
+    }
+    return nil
+}
+
+/// A screenshot or screen recording by its name. `own` is the name the person set for them, if any.
+public func isCapture(_ name: String, own: String?) -> Bool {
+    let kinds = ["png", "jpg", "jpeg", "heic", "tiff", "gif", "pdf", "mov", "mp4"]
+    guard kinds.contains((name as NSString).pathExtension.lowercased()) else { return false }
+    return (["Screenshot ", "Screen Shot ", "Screen Recording "] + (own.map { $0.isEmpty ? [] : [$0 + " "] } ?? [])).contains { name.hasPrefix($0) }
+}
+/// macOS notes the program that brought a file in: "flags;time;program;id". AirDrop's is sharingd.
+public func fromAirDrop(_ quarantine: String) -> Bool {
+    let p = quarantine.split(separator: ";", omittingEmptySubsequences: false)
+    return p.count > 2 && p[2] == "sharingd"
+}
+/// How far a turn of the wheel or two fingers move a slider. Up and right are more, whichever way scrolling is set.
+public func scrollStep(dx: Double, dy: Double, precise: Bool, inverted: Bool) -> Double {
+    let up = inverted ? -dy : dy, right = inverted ? dx : -dx
+    return (abs(dy) >= abs(dx) ? up : right) * (precise ? 1 / 250 : 1 / 32)
 }
 
 /// Requests from a phone. The secret in the address keeps others on the network out.

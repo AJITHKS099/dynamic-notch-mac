@@ -10,7 +10,30 @@ static void (*Client)(dispatch_queue_t, void (^)(id));
 static CFStringRef (*Bundle)(id);
 static Boolean (*Send)(uint32_t, CFDictionaryRef);
 static void (*Seek)(double);
+static void (*Commands)(id, dispatch_queue_t, void (^)(CFArrayRef));
+static id (*Origin)(void);
+static uint32_t (*CommandOf)(id);
+static Boolean (*EnabledOf)(id);
 static NSString *lastArt;
+static NSNumber *canNext, *canPrevious;  // Unknown until the player has answered.
+static void tell(void);
+
+/// A single video in a browser knows no next one, and macOS drops the command without a word.
+static void askCommands(void) {
+    if (!Commands || !Origin || !CommandOf || !EnabledOf) return;
+    Commands(Origin(), dispatch_get_main_queue(), ^(CFArrayRef list) {
+        BOOL next = NO, previous = NO;
+        for (id c in (__bridge NSArray *)list) {
+            if (!EnabledOf(c)) continue;
+            if (CommandOf(c) == 4) next = YES;
+            if (CommandOf(c) == 5) previous = YES;
+        }
+        if (canNext && canNext.boolValue == next && canPrevious.boolValue == previous) return;
+        canNext = @(next);
+        canPrevious = @(previous);
+        tell();
+    });
+}
 
 static void put(NSDictionary *d) {
     NSData *j = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
@@ -38,6 +61,8 @@ static void tell(void) {
                 NSDate *at = get(@"Timestamp");
                 if ([at isKindOfClass:NSDate.class]) d[@"at"] = @(at.timeIntervalSince1970);
                 d[@"playing"] = @(playing ? YES : NO);
+                if (canNext) d[@"next"] = canNext;
+                if (canPrevious) d[@"previous"] = canPrevious;
                 if (bundle) d[@"bundle"] = bundle;
                 NSData *art = get(@"ArtworkData");
                 if ([art isKindOfClass:NSData.class] && art.length > 0 && art.length < 8000000) {
@@ -45,7 +70,7 @@ static void tell(void) {
                     d[@"artId"] = id;
                     if (![id isEqual:lastArt]) d[@"art"] = [art base64EncodedStringWithOptions:0];
                     lastArt = id;
-                }
+                } else lastArt = nil;  // The app has dropped its picture too, so the same one has to go out again.
                 put(d);
             };
             if (Client && Bundle) Client(q, ^(id c) { out(c ? (__bridge NSString *)Bundle(c) : nil); });
@@ -64,6 +89,10 @@ __attribute__((visibility("default"))) void notch_media(void) {
         Bundle = h ? dlsym(h, "MRNowPlayingClientGetBundleIdentifier") : NULL;
         Send = h ? dlsym(h, "MRMediaRemoteSendCommand") : NULL;
         Seek = h ? dlsym(h, "MRMediaRemoteSetElapsedTime") : NULL;
+        Commands = h ? dlsym(h, "MRMediaRemoteGetSupportedCommandsForOrigin") : NULL;
+        Origin = h ? dlsym(h, "MRMediaRemoteGetLocalOrigin") : NULL;
+        CommandOf = h ? dlsym(h, "MRMediaRemoteCommandInfoGetCommand") : NULL;
+        EnabledOf = h ? dlsym(h, "MRMediaRemoteCommandInfoGetEnabled") : NULL;
         if (!Info || !Playing || !Register) {
             put(@{@"error": @"MediaRemote is missing"});
             exit(1);
@@ -76,7 +105,7 @@ __attribute__((visibility("default"))) void notch_media(void) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (due) return;
                     due = YES;
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ due = NO; tell(); });
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ due = NO; tell(); askCommands(); });
                 });
             }];
         }
@@ -90,7 +119,10 @@ __attribute__((visibility("default"))) void notch_media(void) {
             }
             exit(0);  // The app is gone.
         }];
+        // A player can offer more a moment after it has started.
+        [NSTimer scheduledTimerWithTimeInterval:3 repeats:YES block:^(NSTimer *t) { askCommands(); }];
         tell();
+        askCommands();
         CFRunLoopRun();
     }
 }

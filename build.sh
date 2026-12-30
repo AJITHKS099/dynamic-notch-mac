@@ -38,13 +38,22 @@ cat > "$APP/Contents/Info.plist" <<P
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSCameraUsageDescription</key><string>Shows you your own picture when you press Check in the Calls tab.</string>
+<key>NSDesktopFolderUsageDescription</key><string>Puts new screenshots and recordings on the shelf.</string>
+<key>NSDownloadsFolderUsageDescription</key><string>Puts files that arrive by AirDrop on the shelf.</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Switches Bluetooth on and off.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Sends files to your phone and receives files from it.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 P
-codesign --force --sign - "$APP/Contents/Resources/nowplaying.dylib"
-codesign --force --sign - "$APP"
+# macOS ties permissions to the signature. An ad-hoc one changes with every build, so each build would have to be
+# allowed again. A certificate of your own in .signing (not in Git) keeps them.
+SIGN=(--sign -)
+if [[ -f .signing/notch.keychain-db ]]; then
+    security unlock-keychain -p "$(cat .signing/password)" "$PWD/.signing/notch.keychain-db"
+    SIGN=(--keychain "$PWD/.signing/notch.keychain-db" --sign "$(openssl x509 -in .signing/c.pem -noout -fingerprint -sha1 | sed 's/.*=//;s/://g')")
+fi
+codesign --force "${SIGN[@]}" "$APP/Contents/Resources/nowplaying.dylib"
+codesign --force "${SIGN[@]}" "$APP"
 codesign --verify --strict "$APP"
 ditto -c -k --keepParent "$APP" "build/Dynamic-Notch-Mac.zip"
 echo "Built $APP $V"

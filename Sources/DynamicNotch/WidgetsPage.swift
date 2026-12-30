@@ -4,11 +4,13 @@ import SwiftUI
 struct WidgetsPage: View {
     @ObservedObject var model: Model
     @ObservedObject var w: Widgets
-    @State private var page = 0
+    /// The page a sample picture begins with.
+    static var first = 0
+    @State private var page = WidgetsPage.first
     var body: some View {
         ZStack {
             Group {
-                if page == 0 { first } else { second }
+                if page == 0 { front } else { second }
             }
             Button { withAnimation(.easeInOut(duration: 0.2)) { page = 1 - page } } label: {
                 Image(systemName: page == 0 ? "timer" : "square.grid.2x2").font(.system(size: 17, weight: .medium)).frame(width: 46, height: 46)
@@ -16,7 +18,7 @@ struct WidgetsPage: View {
             }
         }
     }
-    private var first: some View {
+    private var front: some View {
         HStack(spacing: 10) {
             VStack(spacing: 10) { ClockCard(model: model); WeatherCard(model: model, w: w) }
             VStack(spacing: 10) { TodoCard(model: model); battery }
@@ -54,18 +56,20 @@ struct WidgetsPage: View {
     }
     private func left(_ p: Power?) -> String { p?.minutes.map { " · \($0 / 60):" + String(format: "%02d", $0 % 60) } ?? "" }
     private var stats: some View {
-        let s = model.sample ? Stats(cpu: 0.23, memory: 0.61, disk: 0.48, down: 1_200_000, up: 90_000) : w.stats
-        return VStack(spacing: 7) {
+        let s = model.sample ? Stats(chip: 46, battery: 33, cpu: 0.23, memory: 0.61, disk: 0.48, down: 1_200_000, up: 90_000) : w.stats
+        return VStack(spacing: 5) {
             bar("Processor", s.cpu, .blue); bar("Memory", s.memory, .purple); bar("Disk", s.disk, .orange)
-            HStack { Label(speed(s.down), systemImage: "arrow.down"); Spacer(); Label(speed(s.up), systemImage: "arrow.up") }.font(.system(size: 11).monospacedDigit()).foregroundStyle(.white.opacity(0.6))
-        }.padding(13).frame(maxWidth: .infinity, maxHeight: .infinity).card()
+            // From a cool room to where the chip slows itself down.
+            if let c = s.chip { bar("Chip heat", ((c - 20) / 80).clamped(0, 1), c > 90 ? .red : c > 70 ? .orange : .teal, note: "\(Int(c.rounded()))°") }
+            HStack { Label(speed(s.down), systemImage: "arrow.down"); Spacer(); if let b = s.battery { Label("\(Int(b.rounded()))°", systemImage: "battery.100percent").help("Battery temperature"); Spacer() }; Label(speed(s.up), systemImage: "arrow.up") }.font(.system(size: 10).monospacedDigit()).foregroundStyle(.white.opacity(0.6)).lineLimit(1).padding(.trailing, 20)
+        }.padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, maxHeight: .infinity).card()
     }
     private func speed(_ b: Double) -> String { b > 1e6 ? String(format: "%.1f MB/s", b / 1e6) : String(format: "%.0f KB/s", b / 1e3) }
-    private func bar(_ n: String, _ v: Double, _ c: Color) -> some View {
+    private func bar(_ n: String, _ v: Double, _ c: Color, note: String? = nil) -> some View {
         HStack(spacing: 8) {
-            Text(n).font(.system(size: 12)).frame(width: 66, alignment: .leading)
+            Text(n).font(.system(size: 11)).frame(width: 60, alignment: .leading)
             GeometryReader { g in Capsule().fill(.white.opacity(0.12)).overlay(alignment: .leading) { Capsule().fill(c).frame(width: g.size.width * v) } }.frame(height: 6)
-            Text("\(Int(v * 100))%").font(.system(size: 11).monospacedDigit()).frame(width: 34, alignment: .trailing)
+            Text(note ?? "\(Int(v * 100))%").font(.system(size: 11).monospacedDigit()).frame(width: 34, alignment: .trailing)
         }
     }
     private var timer: some View {
@@ -77,8 +81,8 @@ struct WidgetsPage: View {
                 }
                 Pill(text: "Stop") { w.timerEnd = nil }
             } else {
-                Label("Timer", systemImage: "timer").font(.system(size: 13, weight: .semibold))
-                HStack { ForEach([1, 5, 10, 25], id: \.self) { m in Pill(text: "\(m) min") { w.timerEnd = Date().addingTimeInterval(Double(m) * 60) } } }
+                Label("Timer, minutes", systemImage: "timer").font(.system(size: 13, weight: .semibold))
+                HStack { ForEach([1, 5, 10, 25], id: \.self) { m in Pill(text: "\(m)") { w.timerEnd = Date().addingTimeInterval(Double(m) * 60) } } }
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).card()
     }

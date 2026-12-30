@@ -9,6 +9,8 @@ import SwiftUI
 @MainActor final class Media: ObservableObject {
     struct Now: Equatable {
         var title = "", artist = "", bundle: String?, duration = 0.0, elapsed = 0.0, at = Date(), playing = false
+        /// Whether the player itself can skip.
+        var next = true, previous = true
         func position(_ t: Date) -> Double { (elapsed + (playing ? t.timeIntervalSince(at) : 0)).clamped(0, max(duration, 0.01)) }
     }
     @Published var now: Now?
@@ -16,6 +18,17 @@ import SwiftUI
     @Published var tint = Color(red: 0.93, green: 0.35, blue: 0.5)
     @Published var lines: [LyricLine] = []
     @Published var works = true
+    /// The lines as they were found, and how far the person moved them.
+    private(set) var base: [LyricLine] = []
+    @Published private(set) var shift = 0.0
+    /// No version of the lyrics had the length of what plays.
+    @Published var loose = false
+    /// The next click on a line says that it begins now.
+    @Published var syncing = false
+    let syncs = Syncs()
+    /// Words without times, when there are no better ones.
+    @Published var plain = ""
+    @Published var search = ""
     private var artId: String?
     private var process: Process?, input: FileHandle?, buffer = Data()
     private var asked = ""
@@ -51,39 +64,107 @@ import SwiftUI
     }
     func read(_ j: [String: Any]) {
         guard let t = j["title"] as? String, !t.isEmpty else {
-            (now, art, artId, lines, asked) = (nil, nil, nil, [], "")
+            (now, art, artId, lines, asked, plain, search) = (nil, nil, nil, [], "", "", "")
             return
         }
-        var n = Now(title: t, artist: j["artist"] as? String ?? "", bundle: j["bundle"] as? String)
+        let from = j["bundle"] as? String
+        let names = songNames(title: t, artist: j["artist"] as? String ?? "", browser: Self.browsers.contains { from?.lowercased().contains($0) == true })
+        var n = Now(title: names.title, artist: names.artist, bundle: from)
         n.duration = j["duration"] as? Double ?? 0
         n.elapsed = j["elapsed"] as? Double ?? 0
         n.at = (j["at"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? Date()
         n.playing = j["playing"] as? Bool ?? false
         if !n.playing { n.at = Date() }
+        (n.next, n.previous) = (j["next"] as? Bool ?? true, j["previous"] as? Bool ?? true)
         now = n
         let id = j["artId"] as? String
         if let a = j["art"] as? String, let d = Data(base64Encoded: a), let i = NSImage(data: d) { (art, artId, tint) = (i, id, Self.tint(i)) }
         else if id != artId { (art, artId) = (nil, nil) }
-        words(n)
+        words(n, raw: t)
     }
+    static let browsers = ["brave", "chrome", "chromium", "safari", "firefox", "edgemac", "opera", "vivaldi", "webkit", "thebrowser", "helium", "zen"]
     func command(_ n: Int) { try? input?.write(contentsOf: Data("c\(n)\n".utf8)) }
+    /// A page that cannot skip is sent to its end, where its own autoplay goes on.
+    func next() { if let n = now, !n.next, n.duration > 0 { seek(max(n.duration - 0.3, 0)); if !n.playing { command(0) } } else { command(4) } }
+    func previous() { if let n = now, !n.previous, n.duration > 0 { seek(0) } else { command(5) } }
     func seek(_ to: Double) {
         try? input?.write(contentsOf: Data("s\(to)\n".utf8))
         now?.elapsed = to
         now?.at = Date()
     }
     /// The words come from lrclib.net, which gets the title, artist and length.
-    private func words(_ n: Now) {
-        let key = n.title + "|" + n.artist
-        guard key != asked, n.duration > 0, !n.artist.isEmpty else { return }
-        (asked, lines) = (key, [])
-        var u = URLComponents(string: "https://lrclib.net/api/search")!
-        u.queryItems = [URLQueryItem(name: "track_name", value: plainTitle(n.title)), URLQueryItem(name: "artist_name", value: n.artist)]
-        Task {
-            guard let (d, _) = try? await URLSession.shared.data(from: u.url!), let a = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]], self.asked == key else { return }
-            let fit = a.filter { $0["syncedLyrics"] is String }.min { abs(($0["duration"] as? Double ?? 0) - n.duration) < abs(($1["duration"] as? Double ?? 0) - n.duration) }
-            if let f = fit, abs((f["duration"] as? Double ?? 0) - n.duration) < 4 { self.lines = parseLRC(f["syncedLyrics"] as! String) }
+    private func words(_ n: Now, raw: String) {
+        guard n.duration > 0 else { return }
+        // The length counts too: right after a change a browser still tells that of the song before.
+        let key = Syncs.key(n.title, n.artist, n.duration)
+        guard key != asked else { return }
+        (asked, base, lines, plain, shift, loose, syncing, search) = (key, [], [], "", 0, false, false, "Looking for the lyrics…")
+        if let s = syncs.latest(n.title, n.artist, n.duration) {
+            (base, search) = (s.lines, "")
+            move(s.shift)
+            return
         }
+        Task {
+            try? await Task.sleep(for: .seconds(0.6))
+            guard self.asked == key else { return }
+            do {
+                let r = try await Self.lyrics(SongSearch(raw: raw, title: n.title, artist: n.artist), n.duration)
+                guard self.asked == key else { return }
+                (self.base, self.lines, self.plain, self.loose) = (r.timed, r.timed, r.plain, r.loose)
+                self.search = r.timed.isEmpty && r.plain.isEmpty ? "No lyrics found" : ""
+            } catch {
+                guard self.asked == key else { return }
+                self.search = "The lyrics could not be loaded"
+                // Tries again at the next sign from the player.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15) { if self.asked == key { self.asked = ""; if let n = self.now { self.words(n, raw: raw) } } }
+            }
+        }
+    }
+    private func move(_ by: Double) {
+        shift = by
+        lines = base.map { LyricLine(at: $0.at + by, text: $0.text) }
+    }
+    /// The person says that this line begins right now. All others move with it, and the song remembers.
+    func sync(line k: Int, at t: Date = Date()) {
+        syncing = false
+        guard let n = now, base.indices.contains(k) else { return }
+        // A hand is a little later than the ear.
+        move(n.position(t) - 0.25 - base[k].at)
+        loose = false
+        syncs.add(Sync(song: Syncs.key(n.title, n.artist, n.duration), title: n.title, artist: n.artist, shift: shift, lines: base))
+    }
+    /// Takes one entry out of the log. The song goes back to the one before, or to the lyrics as they were found.
+    func forget(_ s: Sync) {
+        syncs.remove(s)
+        guard let n = now, asked == Syncs.key(n.title, n.artist, n.duration), s.title == n.title, s.artist == n.artist else { return }
+        move(syncs.latest(n.title, n.artist, n.duration)?.shift ?? 0)
+    }
+    static func ask(_ q: [String: String]) async throws -> [[String: Any]] {
+        var u = URLComponents(string: "https://lrclib.net/api/search")!
+        u.queryItems = q.map { URLQueryItem(name: $0.key, value: $0.value) }
+        for last in [false, true] {
+            if let (d, r) = try? await URLSession.shared.data(from: u.url!), (r as? HTTPURLResponse)?.statusCode == 200, let a = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] { return a }
+            // The site is busy at times.
+            if !last { try await Task.sleep(for: .seconds(1.5)) }
+        }
+        throw URLError(.badServerResponse)
+    }
+    static func lyrics(_ s: SongSearch, _ length: Double) async throws -> (timed: [LyricLine], plain: String, loose: Bool) {
+        // All at once, since the site takes its time. One answer is enough to go on.
+        let found = await withTaskGroup(of: [[String: Any]]?.self) { g in
+            for q in s.asks { g.addTask { try? await ask(["q": q]) } }
+            var all: [[[String: Any]]] = []
+            for await r in g { if let r { all.append(r) } }
+            return all
+        }
+        let r = s.choose(found.flatMap { $0 }, length: length)
+        guard r.timed.isEmpty, !s.asks.contains(s.alone) else {
+            if found.isEmpty { throw URLError(.cannotLoadFromNetwork) }
+            return r
+        }
+        // Nobody noted the film or the singer. Then the name alone, for a recording that fits.
+        let more = try await ask(["q": s.alone])
+        return s.choose(found.flatMap { $0 } + more, length: length)
     }
     static func tint(_ i: NSImage) -> Color {
         guard let t = i.tiffRepresentation, let c = CIImage(data: t) else { return .pink }
@@ -117,14 +198,27 @@ import SwiftUI
             if (try? d.write(to: Store.dir.appendingPathComponent(name))) != nil { add(Clip(kind: .image, image: name), m) }
         }
     }
+    /// A screenshot stays the file it is, so that it can be dragged out under its own name.
+    func keep(shot u: URL) {
+        guard let m = model, !m.config.clips.contains(where: { $0.kind == .image && $0.files.first?.path == u.path }) else { return }
+        m.config.clips.insert(Clip(kind: .image, files: [u]), at: 0)
+        while m.config.clips.count > 60 { remove(m.config.clips.last!, m) }
+    }
+    /// Screenshots that were deleted in Finder leave the list too.
+    func prune() {
+        guard let m = model, !m.sample else { return }
+        let gone = m.config.clips.filter { $0.kind == .image && $0.image == nil && !($0.files.first.map { FileManager.default.fileExists(atPath: $0.path) } ?? false) }
+        if !gone.isEmpty { m.config.clips.removeAll { c in gone.contains { $0.id == c.id } } }
+    }
     private func add(_ c: Clip, _ m: Model) {
         m.config.clips.removeAll { $0.kind == c.kind && $0.text == c.text && $0.files == c.files && $0.image == nil && c.image == nil }
         m.config.clips.insert(c, at: 0)
         while m.config.clips.count > 60 { remove(m.config.clips.last!, m) }
     }
-    static func file(_ c: Clip) -> URL? { c.image.map { Store.dir.appendingPathComponent($0) } }
+    static func file(_ c: Clip) -> URL? { c.image.map { Store.dir.appendingPathComponent($0) } ?? (c.kind == .image ? c.files.first : nil) }
     func remove(_ c: Clip, _ m: Model) {
-        if let f = Self.file(c) { try? FileManager.default.removeItem(at: f) }
+        // Only the app's own copy. A screenshot on the desktop is the person's.
+        if let n = c.image { try? FileManager.default.removeItem(at: Store.dir.appendingPathComponent(n)) }
         m.config.clips.removeAll { $0.id == c.id }
     }
     func copy(_ c: Clip) {
@@ -136,6 +230,15 @@ import SwiftUI
         default: p.setString(c.text, forType: .string)
         }
         seen = p.changeCount
+    }
+    /// What another app gets when the card is dropped there.
+    static func parcel(_ c: Clip) -> [NSPasteboardWriting] {
+        switch c.kind {
+        case .files: return c.files.filter { FileManager.default.fileExists(atPath: $0.path) }.map { $0 as NSURL }
+        case .image: return file(c).flatMap { FileManager.default.fileExists(atPath: $0.path) ? [$0 as NSURL] : nil } ?? []
+        // As text and not as an address, so that it can go into any text field.
+        default: return c.text.isEmpty ? [] : [c.text as NSString]
+        }
     }
 }
 
@@ -166,10 +269,14 @@ struct Weather: Equatable {
     private let reader = StatsReader()
     private var fetched: (city: String, at: Date)?
 
+    func readPower() {
+        let p = Power.read()
+        if p != power { power = p }
+    }
     /// Once a second while the panel is open.
     func tick(stats wanted: Bool) {
         if wanted { stats = reader.read() }
-        power = Power.read()
+        readPower()
         let city = model?.config.city ?? ""
         if !city.isEmpty, fetched?.city != city || Date().timeIntervalSince(fetched!.at) > 1200 {
             fetched = (city, Date())
@@ -197,13 +304,15 @@ struct Weather: Equatable {
 
 @MainActor final class AgentWatch: ObservableObject {
     @Published var all: [Agent] = []
+    var told: (Agent) -> Void = { _ in }
+    private var news = AgentNews()
     private var busy = false
     func look() {
         guard !busy else { return }
         busy = true
         DispatchQueue.global(qos: .utility).async {
             let a = Self.find()
-            DispatchQueue.main.async { if a != self.all { self.all = a }; self.busy = false }
+            DispatchQueue.main.async { if a != self.all { self.all = a }; self.busy = false; self.news.look(a).forEach(self.told) }
         }
     }
     nonisolated private static func tail(_ u: URL, _ max: UInt64 = 200_000) -> String {
@@ -229,7 +338,16 @@ struct Weather: Equatable {
                 guard let m = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, now.timeIntervalSince(m) < 12 * 3600, let (mood, detail) = Agents.codex(tail: tail(f)) else { continue }
                 // Work without a sign of life for ten minutes was closed.
                 if mood != .done, now.timeIntervalSince(m) > 600 { continue }
-                out.append(Agent(id: f.lastPathComponent, codex: true, mood: mood, title: "Codex", project: "", detail: detail, since: m, pid: nil))
+                out.append(Agent(id: f.lastPathComponent, kind: .codex, mood: mood, title: "Codex", project: "", detail: detail, since: m, pid: nil))
+            }
+        }
+        for app in ["antigravity", "antigravity-ide", "antigravity-cli"] {
+            let brain = home.appendingPathComponent(".gemini/\(app)/brain")
+            for d in (try? fm.contentsOfDirectory(at: brain, includingPropertiesForKeys: nil)) ?? [] {
+                let f = d.appendingPathComponent(".system_generated/logs/transcript.jsonl")
+                guard let m = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, now.timeIntervalSince(m) < 12 * 3600, let (mood, detail) = Agents.antigravity(tail: tail(f)) else { continue }
+                if mood != .done, now.timeIntervalSince(m) > 600 { continue }
+                out.append(Agent(id: d.lastPathComponent, kind: .antigravity, mood: mood, title: "Antigravity", project: "", detail: detail, since: m, pid: nil))
             }
         }
         return out.sorted { ($0.mood.rawValue, $1.since) < ($1.mood.rawValue, $0.since) }

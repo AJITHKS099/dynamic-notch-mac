@@ -26,6 +26,8 @@ public struct NotchPlace: Equatable {
     public var wing: CGFloat { (notch.width * 0.41).rounded().clamped(70, 90) }
     /// Resting: a hair smaller than the notch, so that nothing peeks out around it.
     public var idle: CGSize { CGSize(width: notch.width - 4, height: notch.height - 1) }
+    /// Black pieces of this width stay beside the notch.
+    public func resting(left: CGFloat, right: CGFloat) -> CGSize { left + right > 0 ? CGSize(width: notch.width + left + right, height: notch.height) : idle }
     public var wide: CGSize { CGSize(width: notch.width + wing * 2, height: notch.height) }
 }
 
@@ -46,6 +48,44 @@ public enum MediaKey: Int {
     public static func decode(keyCode: Int) -> MediaKey? {
         [144: .brightnessUp, 145: .brightnessDown][keyCode]
     }
+}
+
+/// Things about the Mac whose changes the closed notch shows: a symbol on the left, how it stands on the right.
+public struct Signals: Equatable {
+    public enum Change: Equatable { case power(Bool), low(Double), saver(Bool), mic(Bool), wifi(Bool) }
+    /// Nil where it cannot be told.
+    public var plugged: Bool?, battery: Double?, saver: Bool, micOff: Bool, wifi: Bool
+    public init(plugged: Bool?, battery: Double?, saver: Bool, micOff: Bool, wifi: Bool) {
+        (self.plugged, self.battery, self.saver, self.micOff, self.wifi) = (plugged, battery, saver, micOff, wifi)
+    }
+    public func changes(to n: Signals) -> [Change] {
+        var out: [Change] = []
+        if wifi != n.wifi { out.append(.wifi(n.wifi)) }
+        if saver != n.saver { out.append(.saver(n.saver)) }
+        if n.plugged == false, let a = battery, let b = n.battery, let at = [0.1, 0.2].first(where: { a > $0 && b <= $0 }) { out.append(.low(at)) }
+        if let a = plugged, let b = n.plugged, a != b { out.append(.power(b)) }
+        if micOff != n.micOff { out.append(.mic(!n.micOff)) }
+        return out
+    }
+}
+
+/// Whether an ordinary window lies behind a part of the screen. Slivers and helper windows do not count.
+public func isCovered(_ part: CGRect, by windows: [CGRect]) -> Bool {
+    windows.contains { w in
+        guard w.width > 60, w.height > 60 else { return false }
+        let x = w.intersection(part)
+        return !x.isNull && x.width > 2 && x.height > 2
+    }
+}
+
+/// Whether a grey picture shows text, icons or the like. Plain areas, soft shading, the edge of a window and a dividing line do not count.
+public func hasContent(_ grey: [UInt8], width: Int) -> Bool {
+    guard width > 1, grey.count >= width else { return false }
+    // Only steps from left to right: the top edge of a window has none.
+    let columns = (1..<width).filter { x in
+        stride(from: x, to: grey.count, by: width).contains { abs(Int(grey[$0]) - Int(grey[$0 - 1])) > 20 }
+    }
+    return columns.count >= 6
 }
 
 /// The next level on a scale of 16 steps, or 64 with Option and Shift, like macOS itself.

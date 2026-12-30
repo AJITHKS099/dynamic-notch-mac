@@ -21,12 +21,12 @@ enum Tab: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .music: "music.note"
         case .web: "globe"
-        case .agents: "terminal"
-        case .shelf: "folder"
-        case .clips: "clipboard"
-        case .widgets: "square.grid.2x2"
+        case .agents: "apple.terminal.fill"
+        case .shelf: "folder.fill"
+        case .clips: "clipboard.fill"
+        case .widgets: "square.grid.2x2.fill"
         case .controls: "slider.horizontal.3"
-        case .launch: "circle.grid.3x3"
+        case .launch: "square.grid.3x3.fill"
         case .calls: "headphones"
         }
     }
@@ -41,7 +41,15 @@ enum Tab: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// How the music moves beside the notch.
+enum Beat: String, Codable, CaseIterable, Identifiable {
+    case bars, wave, pixels, dots, ripple, pulse
+    var id: String { rawValue }
+    var name: String { rawValue.capitalized }
+}
+
 struct Config: Codable, Equatable {
+    var beat = Beat.bars
     var surface = 0
     var clock24 = false
     var sites = [Site(name: "YT Music", url: "https://music.youtube.com"), Site(name: "YouTube", url: "https://www.youtube.com"), Site(name: "Spotify", url: "https://open.spotify.com"), Site(name: "GitHub", url: "https://github.com")]
@@ -54,7 +62,18 @@ struct Config: Codable, Equatable {
     var city = ""
     var world = "Asia/Tokyo"
     var keepClips = true
-    var sideMusic = false
+    /// Pieces left and right of the notch: the song or a running timer. Otherwise it hides in the notch.
+    var wings = true
+    /// New screenshots go to the clipboard tab, recordings and AirDrop files onto the shelf.
+    var autoShelf = true
+    /// Says when an agent finishes or needs the person, and when Focus, power, headphones and the like change.
+    var news = true
+    /// The line being sung, below the closed notch.
+    var lyrics = false
+    /// The browser for saved sites. Empty means the one macOS uses.
+    var browser = "com.brave.Browser"
+    /// Agent messages the person put away.
+    var put: [String] = []
     var hidden: [Tab] = []
     var welcomed = false
     var tab = Tab.music
@@ -66,7 +85,7 @@ struct Config: Codable, Equatable {
         func get<T: Decodable>(_ k: CodingKeys, _ v: inout T) { if let x = try? c.decode(T.self, forKey: k) { v = x } }
         get(.surface, &surface); get(.clock24, &clock24); get(.sites, &sites); get(.todos, &todos); get(.snippets, &snippets)
         get(.clips, &clips); get(.shelf, &shelf); get(.apps, &apps); get(.reminders, &reminders); get(.city, &city); get(.world, &world)
-        get(.keepClips, &keepClips); get(.sideMusic, &sideMusic); get(.hidden, &hidden); get(.welcomed, &welcomed); get(.tab, &tab)
+        get(.keepClips, &keepClips); get(.wings, &wings); get(.autoShelf, &autoShelf); get(.news, &news); get(.lyrics, &lyrics); get(.put, &put); get(.browser, &browser); get(.beat, &beat); get(.hidden, &hidden); get(.welcomed, &welcomed); get(.tab, &tab)
     }
 }
 

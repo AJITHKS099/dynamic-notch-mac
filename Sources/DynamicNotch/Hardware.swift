@@ -57,6 +57,32 @@ struct Sound {
     }
 }
 
+extension Sound {
+    /// Names of the Bluetooth headphones and speakers that are connected.
+    static var wireless: Set<String> {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var (a, n) = (address(kAudioHardwarePropertyDevices), UInt32(0))
+        guard AudioObjectGetPropertyDataSize(system, &a, 0, nil, &n) == noErr, n > 0 else { return [] }
+        var ids = [AudioObjectID](repeating: 0, count: Int(n) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &a, 0, nil, &n, &ids) == noErr else { return [] }
+        return Set(ids.compactMap { d in
+            guard let t = read(d, address(kAudioDevicePropertyTransportType), UInt32(0)), t == kAudioDeviceTransportTypeBluetooth || t == kAudioDeviceTransportTypeBluetoothLE,
+                  let s = read(d, address(kAudioObjectPropertyName), nil as Unmanaged<CFString>?), let s else { return nil }
+            return s.takeRetainedValue() as String
+        })
+    }
+    /// Takes a moment, so never on the main thread.
+    static func battery(_ device: String) -> Int? {
+        let p = Process(), out = Pipe()
+        (p.executableURL, p.arguments) = (URL(fileURLWithPath: "/usr/sbin/system_profiler"), ["-json", "SPBluetoothDataType"])
+        (p.standardOutput, p.standardError) = (out, FileHandle.nullDevice)
+        guard (try? p.run()) != nil else { return nil }
+        let d = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return bluetoothBattery(d, device: device)
+    }
+}
+
 enum Brightness {
     private typealias Get = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
     private typealias Set = @convention(c) (CGDirectDisplayID, Float) -> Int32
@@ -124,6 +150,67 @@ enum Radio {
     static func setBluetooth(_ on: Bool) { btSet?(on ? 1 : 0) }
 }
 
+/// macOS has no call that tells programs about Focus. Its own log says it at the moment of the change, and names nobody.
+final class FocusWatch: @unchecked Sendable {
+    private var process: Process?, input: Pipe?, buffer = Data(), log = FocusLog()
+    var heard: @MainActor (Bool) -> Void = { _ in }
+    func start() {
+        let p = Process(), out = Pipe(), inn = Pipe()
+        // The shell ends the log when the app is gone, however it went.
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "/usr/bin/log stream --style ndjson --predicate 'process == \"donotdisturbd\" AND category == \"StateProvider\" AND (eventMessage BEGINSWITH \"Calculate DND state for snapshot\" OR eventMessage BEGINSWITH \"State was updated: reason=\")' <&- & p=$!; cat >/dev/null; kill $p"]
+        (p.standardOutput, p.standardInput, p.standardError) = (out, inn, FileHandle.nullDevice)
+        out.fileHandleForReading.readabilityHandler = { h in
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil; return }
+            self.take(d)
+        }
+        if (try? p.run()) != nil { (process, input) = (p, inn) }
+    }
+    func stop() { try? input?.fileHandleForWriting.close(); process = nil }
+    private func take(_ d: Data) {
+        buffer.append(d)
+        while let i = buffer.firstIndex(of: 10) {
+            let line = String(decoding: buffer[buffer.startIndex..<i], as: UTF8.self)
+            buffer = Data(buffer[(i + 1)...])
+            if let on = log.read(line) { DispatchQueue.main.async { self.heard(on) } }
+        }
+    }
+}
+
+/// Where the menus and icons of the menu bar are. Needs the Accessibility permission. Asks other programs, so never on the main thread.
+enum MenuBar {
+    static func items(front: pid_t?) -> [CGRect]? {
+        guard AXIsProcessTrusted() else { return nil }
+        let homes = ["com.apple.MenuBarAgent", "com.apple.controlcenter", "com.apple.systemuiserver", "com.apple.TextInputMenuAgent", "com.apple.Spotlight"]
+        let others = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy != .prohibited || homes.contains($0.bundleIdentifier ?? "") }
+        var out = front.map { frames($0, "AXMenuBar") } ?? []
+        for a in others where a.processIdentifier != ProcessInfo.processInfo.processIdentifier { out += frames(a.processIdentifier, "AXExtrasMenuBar") }
+        return out
+    }
+    private static func value(_ e: AXUIElement, _ k: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success ? v : nil
+    }
+    private static func frames(_ pid: pid_t, _ bar: String) -> [CGRect] {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard let b = value(app, bar), CFGetTypeID(b) == AXUIElementGetTypeID(), let kids = value(b as! AXUIElement, "AXChildren") as? [AXUIElement] else { return [] }
+        return kids.compactMap { k in
+            guard let p = value(k, "AXPosition"), let s = value(k, "AXSize"), CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+            var (at, size) = (CGPoint.zero, CGSize.zero)
+            guard AXValueGetValue(p as! AXValue, .cgPoint, &at), AXValueGetValue(s as! AXValue, .cgSize, &size), at.y < 40 else { return nil }
+            return CGRect(origin: at, size: size)
+        }
+    }
+}
+extension Signals {
+    static func read() -> Signals {
+        let p = Power.read()
+        return Signals(plugged: p?.plugged, battery: p?.level, saver: ProcessInfo.processInfo.isLowPowerModeEnabled, micOff: Sound.mic.isMuted || Sound.mic.level == 0, wifi: Radio.wifi)
+    }
+}
+
 enum Spaces {
     private typealias Main = @convention(c) () -> Int32
     private typealias Copy = @convention(c) (Int32) -> Unmanaged<CFArray>?
@@ -151,7 +238,36 @@ struct Power: Equatable {
     }
 }
 
+/// The Mac's own heat sensors. Apple silicon has many on the chip; the hottest counts, as with any thermometer for processors.
+enum Heat {
+    private typealias Make = @convention(c) (CFAllocator?) -> Unmanaged<CFTypeRef>?
+    private typealias Match = @convention(c) (CFTypeRef, CFDictionary) -> Int32
+    private typealias List = @convention(c) (CFTypeRef) -> Unmanaged<CFArray>?
+    private typealias Prop = @convention(c) (CFTypeRef, CFString) -> Unmanaged<CFTypeRef>?
+    private typealias Event = @convention(c) (CFTypeRef, Int64, Int32, Int64) -> Unmanaged<CFTypeRef>?
+    private typealias Value = @convention(c) (CFTypeRef, Int32) -> Double
+    private static let event = Private.sym("IOKit", "IOHIDServiceClientCopyEvent", Event.self)
+    private static let value = Private.sym("IOKit", "IOHIDEventGetFloatValue", Value.self)
+    private static let client: CFTypeRef? = {
+        guard let make = Private.sym("IOKit", "IOHIDEventSystemClientCreate", Make.self), let match = Private.sym("IOKit", "IOHIDEventSystemClientSetMatching", Match.self), let c = make(nil)?.takeRetainedValue() else { return nil }
+        // Temperature sensors, in Apple's own part of the numbering.
+        _ = match(c, ["PrimaryUsagePage": 0xFF00, "PrimaryUsage": 5] as CFDictionary)
+        return c
+    }()
+    private static let sensors: [(name: String, it: CFTypeRef)] = {
+        guard let c = client, let list = Private.sym("IOKit", "IOHIDEventSystemClientCopyServices", List.self), let prop = Private.sym("IOKit", "IOHIDServiceClientCopyProperty", Prop.self) else { return [] }
+        return (list(c)?.takeRetainedValue() as? [CFTypeRef] ?? []).compactMap { s in (prop(s, "Product" as CFString)?.takeRetainedValue() as? String).map { ($0, s) } }
+    }()
+    private static func hottest(_ part: String) -> Double? {
+        guard let event, let value else { return nil }
+        return sensors.filter { $0.name.contains(part) }.compactMap { s in event(s.it, 15, 0, 0).map { value($0.takeRetainedValue(), 15 << 16) } }.filter { $0 > 5 && $0 < 130 }.max()
+    }
+    static var chip: Double? { hottest("tdie") ?? hottest("SOC") }
+    static var battery: Double? { hottest("battery") }
+}
+
 struct Stats: Equatable {
+    var chip: Double?, battery: Double?
     var cpu = 0.0, memory = 0.0, disk = 0.0, down = 0.0, up = 0.0
 }
 final class StatsReader {
@@ -159,6 +275,7 @@ final class StatsReader {
     private var net: (down: Double, up: Double, at: Date)?
     func read() -> Stats {
         var s = Stats()
+        (s.chip, s.battery) = (Heat.chip, Heat.battery)
         var info = host_cpu_load_info(), n = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.size / MemoryLayout<integer_t>.size)
         let host = mach_host_self()
         defer { mach_port_deallocate(mach_task_self_, host) }

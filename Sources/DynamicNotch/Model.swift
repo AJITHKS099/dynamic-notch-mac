@@ -3,15 +3,33 @@ import NotchCore
 import SwiftUI
 
 struct Hud: Equatable {
-    enum Kind { case volume, brightness, mic }
+    enum Kind { case volume, brightness, mic, focus, power, low, saver, wifi, headphones }
     var kind: Kind
-    var level: Double
+    var level: Double = 0
     var muted = false
+    /// Said on the right instead of a meter, for what is only on or off.
+    var text: String?
     var icon: String {
         switch kind {
         case .brightness: level < 0.5 ? "sun.min.fill" : "sun.max.fill"
         case .mic: muted ? "mic.slash.fill" : "mic.fill"
         case .volume: muted || level <= 0 ? "speaker.slash.fill" : level < 0.34 ? "speaker.wave.1.fill" : level < 0.67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
+        case .focus: muted ? "moon" : "moon.fill"
+        case .power: muted ? "powerplug" : "bolt.fill"
+        case .low: "battery.25percent"
+        case .saver: "leaf.fill"
+        case .wifi: muted ? "wifi.slash" : "wifi"
+        case .headphones: "headphones"
+        }
+    }
+    var tint: Color {
+        switch kind {
+        case .focus where !muted: .indigo
+        case .power where !muted: .green
+        case .saver where !muted: .yellow
+        case .low: .red
+        case .mic where muted: .red
+        default: .white
         }
     }
 }
@@ -22,6 +40,8 @@ struct Hud: Equatable {
     @Published var hud: Hud?
     @Published var tab: Tab { didSet { if tab != oldValue { config.tab = tab } } }
     @Published var settings = false
+    /// A fullscreen app is on show. The notch keeps to itself then.
+    @Published var full = false
     @Published var config: Config { didSet { if config != oldValue { saveSoon() } } }
     @Published var allowed = false
     /// A line that slides out below the closed notch, such as a reminder.
@@ -51,29 +71,68 @@ struct Hud: Equatable {
     func saveNow() { if !sample { Store.save(config) } }
 
     var tabs: [Tab] { Tab.allCases.filter { !config.hidden.contains($0) } }
-    static let panel = CGSize(width: 640, height: 330)
+    static let panel = CGSize(width: 500, height: 236)
     /// The black shape's body right now.
     var body: CGSize {
-        if open { return CGSize(width: Self.panel.width, height: place.notch.height + (settings ? 330 : height(tab))) }
+        if open { return CGSize(width: Self.panel.width, height: place.notch.height + (settings ? Self.panel.height : height(tab))) }
         if hud != nil { return place.wide }
         if notice != nil { return CGSize(width: max(place.wide.width, 340), height: place.notch.height + 38) }
-        if config.sideMusic, media.now?.playing == true { return CGSize(width: place.notch.width + 76, height: place.notch.height) }
-        return place.idle
+        return rest
+    }
+    /// Free room beside the notch in the menu bar, once known.
+    @Published var gaps: (left: CGFloat, right: CGFloat)?
+    /// How far the resting notch reaches out on each side. Less where words are in the way.
+    var sides: (left: CGFloat, right: CGFloat) {
+        guard config.wings, !full else { return (0, 0) }
+        let song = media.now?.playing == true, timer = widgets.timerEnd != nil
+        func fit(_ want: CGFloat, _ least: CGFloat, _ room: CGFloat?) -> CGFloat {
+            // Where the menus end is not known without the permission, so it stays short.
+            let r = room ?? (sample ? want : 40), x = min(want, r)
+            return x >= least ? x : 0
+        }
+        return (fit(song || timer ? 40 : 0, 28, gaps?.left), fit(timer ? 48 : song ? 40 : 0, song && !timer ? 28 : 38, gaps?.right))
+    }
+    var side: CGFloat { let s = sides; return s.left + s.right }
+    /// A longer side on the right moves the whole to the right.
+    var shift: CGFloat { open || hud != nil || notice != nil ? 0 : (sides.right - sides.left) / 2 }
+    /// A window lies where the lyrics would be, so they fold away.
+    @Published var covered = false
+    static let lyricBar: CGFloat = 24
+    var singing: Bool { config.lyrics && !covered && sides.left > 0 && media.now?.playing == true && !media.lines.isEmpty }
+    var rest: CGSize {
+        let s = sides, r = place.resting(left: s.left, right: s.right)
+        return CGSize(width: r.width, height: r.height + (singing ? Self.lyricBar : 0))
+    }
+    private func key(_ a: Agent) -> String { "\(a.id)|\(a.mood.rawValue)|\(Int(a.since.timeIntervalSince1970))" }
+    /// Without the messages that were put away. One comes back when something new happens to it.
+    func shown(_ all: [Agent]) -> [Agent] { all.filter { $0.mood == .works || !config.put.contains(key($0)) } }
+    func putAway(_ a: [Agent]) { config.put = Array((config.put + a.filter { $0.mood != .works }.map(key)).suffix(200)) }
+    func visit(_ s: Site) {
+        guard let u = URL(string: s.url) else { return }
+        if !config.browser.isEmpty, let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: config.browser) { NSWorkspace.shared.open([u], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) } else { NSWorkspace.shared.open(u) }
+    }
+    /// Screenshots go to the clipboard tab, recordings and AirDrop files to the shelf.
+    func caught(_ u: URL) { if Catcher.isShot(u) { clips.keep(shot: u) } else { shelve(u) } }
+    /// The newest comes first. The same file never appears twice.
+    func shelve(_ u: URL) {
+        config.shelf.removeAll { $0.path == u.path }
+        config.shelf.insert(u, at: 0)
     }
     func height(_ t: Tab) -> CGFloat {
         switch t {
-        case .music: media.lines.isEmpty ? 186 : 270
-        case .web: 176
-        case .agents: 262
-        case .shelf: phone.running ? 262 : 196
-        case .clips: 262
-        case .widgets: 272
-        case .controls: 262
-        case .launch: 206
-        case .calls: 236
+        case .music: !media.lines.isEmpty || !media.plain.isEmpty ? 204 : media.now == nil ? 120 : 156
+        case .web: 156
+        case .agents: 196
+        case .shelf: phone.running ? 176 : 156
+        case .clips: 180
+        case .widgets: 226
+        case .controls: 190
+        case .launch: 140
+        case .calls: 158
         }
     }
-    var ink: Color { [Color.black, Color(red: 0.11, green: 0.11, blue: 0.13), Color(red: 0.16, green: 0.09, blue: 0.12), Color(red: 0.12, green: 0.11, blue: 0.18), Color(red: 0.17, green: 0.11, blue: 0.09)][config.surface % 5] }
+    static let inks = [Color.black, Color(red: 0.11, green: 0.11, blue: 0.13), Color(red: 0.16, green: 0.09, blue: 0.12), Color(red: 0.12, green: 0.11, blue: 0.18), Color(red: 0.17, green: 0.11, blue: 0.09)]
+    var ink: Color { Self.inks[abs(config.surface) % 5] }
 }
 
 func every(_ s: Double, _ f: @escaping @MainActor () -> Void) -> Timer {
