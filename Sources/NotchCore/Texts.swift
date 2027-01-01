@@ -358,6 +358,13 @@ public func noticeApp(_ about: String, title: String) -> String {
     return about.components(separatedBy: ", ").first ?? ""
 }
 private let messengers = ["whatsapp", "messages", "telegram", "signal", "messenger"]
+/// The name to show for a messenger that made a sound, by its own name or by its site in a browser. Nil for other apps.
+public func messenger(name: String, site: String) -> String? {
+    let n = String(String.UnicodeScalarView(name.unicodeScalars.filter { ![0x200E, 0x200F].contains($0.value) })), a = n.lowercased()
+    if messengers.contains(where: { a == $0 || a.hasPrefix($0 + " ") }) { return n }
+    let parts = site.lowercased().split(separator: ".").map(String.init)
+    return messengers.first { parts.contains($0) }.map { $0 == "whatsapp" ? "WhatsApp" : $0.capitalized }
+}
 /// Who wrote, if the banner is from an app where people write. Nil for all others, and where only the app is named.
 public func sender(app: String, title: String) -> String? {
     // Some apps put marks for the direction of writing around their names.

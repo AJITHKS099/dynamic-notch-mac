@@ -279,6 +279,9 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(noticeApp("Messages", title: ""), "Messages")
     }
     func testSenders() {
+        XCTAssertEqual(messenger(name: "WhatsApp", site: "web.whatsapp.com"), "WhatsApp")
+        XCTAssertEqual(messenger(name: "Google Chrome", site: "web.whatsapp.com"), "WhatsApp")
+        XCTAssertNil(messenger(name: "YouTube", site: "www.youtube.com"))
         XCTAssertEqual(sender(app: "WhatsApp", title: "Anna Berg"), "Anna Berg")
         XCTAssertEqual(sender(app: "\u{200E}WhatsApp", title: "\u{2068}Anna\u{2069} (3 messages)"), "Anna")
         XCTAssertNil(sender(app: "WhatsApp", title: "WhatsApp"))

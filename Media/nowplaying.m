@@ -18,6 +18,8 @@ static void (*Clients)(dispatch_queue_t, void (^)(CFArrayRef));
 static void (*StateFor)(id, id, dispatch_queue_t, void (^)(uint32_t));
 static void (*InfoFor)(id, id, Boolean, dispatch_queue_t, void (^)(CFDictionaryRef));
 static int (*PidOf)(id);
+static CFStringRef (*ParentOf)(id), (*TitleOf)(id);
+static void put(NSDictionary *d);
 static NSString *lastArt;
 static id shown;        // The player on show, if it is not the one macOS names.
 static NSString *last;  // The key of the player told of last.
@@ -59,6 +61,23 @@ static BOOL chime(NSDictionary *i) {
     return [title isKindOfClass:NSString.class] && !([artist isKindOfClass:NSString.class] && artist.length) && [title rangeOfString:@"^[a-z0-9-]+(\\.[a-z0-9-]+)+$" options:NSRegularExpressionSearch].length > 0;
 }
 
+/// Tells the app once that a message made its sound, and whose it was. macOS shows no banner at all for some web apps,
+/// so this is the only sign of their messages. The length has to be known, or a voice message would count as well.
+static void heard(id client, NSDictionary *i) {
+    static BOOL during = NO;
+    if (!client) { during = NO; return; }
+    double length = [i[@"kMRMediaRemoteNowPlayingInfoDuration"] doubleValue];
+    if (during || !(length > 0 && length <= 2.5)) return;
+    during = YES;
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithObject:@YES forKey:@"chime"];
+    NSString *app = ParentOf ? (__bridge NSString *)ParentOf(client) : nil, *called = TitleOf ? (__bridge NSString *)TitleOf(client) : nil;
+    d[@"bundle"] = app.length ? app : name(client);
+    if (called.length) d[@"name"] = called;
+    id site = i[@"kMRMediaRemoteNowPlayingInfoTitle"];
+    if ([site isKindOfClass:NSString.class]) d[@"site"] = site;
+    put(d);
+}
+
 /// macOS names one player, and keeps to it when it has ended: after a voice message it is still the messenger, while
 /// the music plays on. So if that one is silent, this looks for one that plays. With none, the last one stays.
 /// Gives nil for the player that macOS names, and NSNull when there is only the sound of a message.
@@ -70,10 +89,13 @@ static void choose(void (^done)(id other)) {
     // Should macOS not answer, its own choice stands.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), q, ^{ end(nil); });
     Info(q, ^(CFDictionaryRef rawInfo) {
-        BOOL sound = chime((__bridge NSDictionary *)rawInfo);
+        NSDictionary *info = [(__bridge NSDictionary *)rawInfo copy];
+        BOOL sound = chime(info);
         Playing(q, ^(Boolean playing) {
+            if (!playing || !sound) heard(nil, nil);
             if (playing && !sound) return end(nil);
             Client(q, ^(id named) {
+                if (playing && sound) heard(named, info);
                 Clients(q, ^(CFArrayRef raw) {
                     NSArray *all = [(__bridge NSArray *)raw copy];
                     NSMutableArray *live = [NSMutableArray array];
@@ -185,6 +207,8 @@ __attribute__((visibility("default"))) void notch_media(void) {
         Clients = h ? dlsym(h, "MRMediaRemoteGetNowPlayingClients") : NULL;
         StateFor = h ? dlsym(h, "MRMediaRemoteGetPlaybackStateForClient") : NULL;
         InfoFor = h ? dlsym(h, "MRMediaRemoteGetNowPlayingInfoForClient") : NULL;
+        ParentOf = h ? dlsym(h, "MRNowPlayingClientGetParentAppBundleIdentifier") : NULL;
+        TitleOf = h ? dlsym(h, "MRNowPlayingClientGetDisplayName") : NULL;
         PidOf = h ? dlsym(h, "MRNowPlayingClientGetProcessIdentifier") : NULL;
         EnabledOf = h ? dlsym(h, "MRMediaRemoteCommandInfoGetEnabled") : NULL;
         if (!Info || !Playing || !Register) {

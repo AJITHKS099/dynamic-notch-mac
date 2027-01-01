@@ -54,7 +54,9 @@ struct RootView: View {
                 } else if model.notice != nil || model.side > 0 {
                     // One view for both, so that the cover and the wave stay where they are when a message comes.
                     VStack(spacing: 0) {
-                        if model.side > 0 {
+                        if let t = model.notice, let c = t.count {
+                            MessageRow(notice: t, count: c, wing: (s.width - n.width) / 2).frame(height: n.height).transition(.opacity)
+                        } else if model.side > 0 {
                             // With a message as wide as without it, or they would move out to its edges.
                             Wings(model: model, media: media, w: w).frame(width: model.notice == nil ? nil : model.place.resting(left: model.sides.left, right: model.sides.right).width)
                                 .offset(x: model.notice == nil ? 0 : (model.sides.right - model.sides.left) / 2)
@@ -67,10 +69,6 @@ struct RootView: View {
                                     .foregroundStyle(media.tint)
                             }.frame(height: Model.lyricBar, alignment: .center)
                         }
-                    }
-                    .overlay(alignment: .top) {
-                        // Where the wave is otherwise.
-                        if let who = model.notice?.from { FaceView(name: who).frame(height: n.height).offset(x: n.width / 2 + 20).transition(.scale(scale: 0.4).combined(with: .opacity)) }
                     }
                     .transition(.outOfNotch)
                 }
@@ -97,12 +95,28 @@ extension AnyTransition {
     static var outOfNotch: AnyTransition { .asymmetric(insertion: .identity, removal: .opacity) }
 }
 
+/// Left of the notch the app a message came to, right of it how many wait there.
+struct MessageRow: View {
+    let notice: Notice, count: Int, wing: CGFloat
+    var body: some View {
+        HStack(spacing: 0) {
+            Group {
+                if let i = notice.icon { Image(nsImage: i).resizable().interpolation(.high).frame(width: 24, height: 24) } else { Image(systemName: "message.fill").font(.system(size: 15, weight: .semibold)) }
+            }.frame(width: wing)
+            Spacer(minLength: 0)
+            Text(count > 999 ? "999+" : "\(count)").font(.system(size: 12, weight: .bold).monospacedDigit()).contentTransition(.numericText(value: Double(count))).fixedSize()
+                .padding(.horizontal, 7).frame(minWidth: 22, minHeight: 20).background(.red, in: Capsule()).frame(width: wing)
+        }
+    }
+}
+
 struct NoticeView: View {
     let notice: Notice
     var body: some View {
-        if notice.detail.isEmpty, notice.icon == nil { Text(notice.text).font(.system(size: 13, weight: .medium)).lineLimit(1).padding(.horizontal, 18) } else {
+        if notice.bare { EmptyView() } else if notice.detail.isEmpty, notice.icon == nil { Text(notice.text).font(.system(size: 13, weight: .medium)).lineLimit(1).padding(.horizontal, 18) } else {
             HStack(spacing: 10) {
-                if let i = notice.icon { Image(nsImage: i).resizable().interpolation(.high).frame(width: 28, height: 28) }
+                // The app itself is above already when the messages are counted.
+                if let who = notice.from { FaceView(name: who, size: 28) } else if notice.count == nil, let i = notice.icon { Image(nsImage: i).resizable().interpolation(.high).frame(width: 28, height: 28) }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(notice.text).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     if !notice.detail.isEmpty { Text(notice.detail).font(.system(size: 11)).foregroundStyle(.white.opacity(0.75)).lineLimit(2).multilineTextAlignment(.leading) }
@@ -152,7 +166,7 @@ struct Wings: View {
                         Text(String(format: "%d:%02d", n / 60, n % 60)).font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(.orange)
                     }
                 } else { Beats(style: model.config.beat, on: playing, tint: media.tint).frame(width: 22, height: 15) }
-            }.frame(width: side.right > 0 ? side.right : 40).opacity(out && side.right == 0 || model.notice?.from != nil ? 0 : 1)
+            }.frame(width: side.right > 0 ? side.right : 40).opacity(out && side.right == 0 ? 0 : 1)
         }.frame(height: model.place.notch.height)
     }
 }

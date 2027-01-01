@@ -39,10 +39,15 @@ struct Notice: Equatable {
     var text: String
     var detail = ""
     var icon: NSImage?
-    /// Who wrote. The picture stands right of the notch.
+    /// Who wrote, for the picture beside the words.
     var from: String?
+    /// A message: its app stands left of the notch, and how many wait there right of it.
+    var app = "", count: Int?
+    /// Only the app is known, so nothing slides out below.
+    var bare = false
     /// The words of a longer message take two lines.
     var height: CGFloat {
+        if bare { return 0 }
         if detail.isEmpty { return 38 }
         return (detail as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width > 262 ? 62 : 48
     }
@@ -90,6 +95,7 @@ struct Notice: Equatable {
     var body: CGSize {
         if open { return CGSize(width: Self.panel.width, height: place.notch.height + (settings ? Self.panel.height : height(tab))) }
         if hud != nil { return place.wide }
+        if notice?.bare == true { return place.wide }
         if let n = notice { return CGSize(width: max(place.wide.width, 340), height: place.notch.height + n.height) }
         return rest
     }

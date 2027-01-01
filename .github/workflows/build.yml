@@ -20,10 +20,10 @@ jobs:
         if: success() || failure()
         run: |
           export NOTCH_HOME="$RUNNER_TEMP/home"
-          perl -e 'alarm 80; exec @ARGV' "build/Dynamic Notch.app/Contents/MacOS/DynamicNotch" --trial
+          perl -e 'alarm 120; exec @ARGV' "build/Dynamic Notch.app/Contents/MacOS/DynamicNotch" --trial
       - name: Pictures
         if: success() || failure()
-        run: perl -e 'alarm 80; exec @ARGV' "build/Dynamic Notch.app/Contents/MacOS/DynamicNotch" --snapshot build/pictures
+        run: perl -e 'alarm 120; exec @ARGV' "build/Dynamic Notch.app/Contents/MacOS/DynamicNotch" --snapshot build/pictures
       - uses: actions/upload-artifact@v4
         if: success() || failure()
         with:

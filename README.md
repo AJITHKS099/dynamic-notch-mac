@@ -2,22 +2,24 @@
 
 A dynamic island that lives behind the MacBook's own notch. macOS 14 or newer, Apple silicon.
 
-- On a desktop it reaches out beside the notch: the cover and a wave while a song plays, or a running timer. Otherwise it stays hidden behind the notch, and in fullscreen apps too.
+- On a desktop it reaches out beside the notch: the cover and a wave while a song plays, or a running timer. Otherwise it stays hidden behind the notch. In fullscreen apps the song and the timer stay hidden too.
 - Volume and brightness show there, in place of macOS' own display. So do Focus, the charger, headphones, the microphone and Wi-Fi when they change.
 - The lyrics below the closed notch fold away while text or icons are behind them. For that it looks at that thin strip of the screen, if you allow Screen Recording. The picture is measured and thrown away at once.
 - Lyrics in many languages: Malayalam in its own script, Hindi, Tamil and other Indian languages in English letters.
 - New screenshots land in its clipboard tab, screen recordings and AirDrop files on its shelf. Cards can be dragged into other apps.
 - Next and previous, on the page and on the keyboard, also work for single videos in a browser: next goes to the end, where autoplay goes on, and previous back to the start.
-- If you like, notifications of other apps come out of it instead of the corner.
+- If you like, notifications of other apps come out of it instead of the corner: the app on the left, how many wait there on the right, who wrote and what below.
+- macOS shows no banner for some web apps, such as WhatsApp from Safari. The notch then goes by the sound of the message and shows the app and the number.
+- After a voice message or a short clip it returns to the music that is still playing.
 - It follows Claude Code, Codex and Antigravity, and says when one finishes or needs you.
 - It vanishes the moment you change desktops, and returns when the new one has settled.
-- Rest the mouse on the notch and it drops down.
+- Rest the mouse on the notch and it drops down, over fullscreen apps too.
 
 The Windows version is a separate project: https://github.com/AJITHKS099/dynamic-notch
 
 ## Privacy
 
-It needs **Accessibility** permission to catch the volume and brightness keys. macOS then shows it every key press. It acts only on volume, brightness, next and previous, Control with an arrow, Mission Control and Control-Option-M, and neither stores nor sends any of them.
+It needs **Accessibility** permission to catch the volume and brightness keys, to read banners and to read the unread number on an app's Dock icon. macOS then shows it every key press. It acts only on volume, brightness, next and previous, Control with an arrow, Mission Control and Control-Option-M, and neither stores nor sends any of them.
 The song's title, its artist and whatever else the title names, such as the film or the singers, go to lrclib.net for lyrics, and the city you type goes to open-meteo.com for weather. The sites you save are visited once for their icons, without cookies. With "Messages from other apps" on, it reads the words of each banner through Accessibility, shows them and forgets them. If you allow Contacts, it looks there for the sender's picture. Once a day the app asks GitHub for the newest version, without anything about you; Settings can switch that off. Nothing else leaves the Mac.
 
 ## Build

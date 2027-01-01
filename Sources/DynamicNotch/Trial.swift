@@ -103,6 +103,27 @@ import SwiftUI
             }
         } else { print("SKIP no accessibility permission here, so keys are not caught") }
 
+        let hears = m.config.messages
+        m.config.messages = true
+        // The brightness of the check before is still on show, and goes first.
+        for _ in 0..<30 where m.hud != nil { wait(0.1) }
+        m.media.read(["chime": true, "name": "YouTube", "site": "www.youtube.com", "bundle": "x"])
+        check(m.notice == nil, "a short sound of another app is no message")
+        m.media.read(["chime": true, "name": "WhatsApp", "site": "web.whatsapp.com", "bundle": "x"])
+        wait(0.4)
+        check(m.notice?.app == "WhatsApp" && m.notice?.count == 1 && m.body == m.place.wide, "the sound of a message widens the notch to both sides")
+        i.unread.badge = { $0 == "WhatsApp" ? 53 : nil }
+        m.media.read(["chime": true, "name": "WhatsApp", "site": "web.whatsapp.com", "bundle": "x"])
+        check(m.notice?.count == 53, "with the app's own number when it has one")
+        i.unread.badge = { _ in nil }
+        check(i.unread.count("WhatsApp") == 2, "or else what has come so far")
+        i.unread.opened("WhatsApp")
+        check(i.unread.arrived("WhatsApp") == 1, "which starts anew once the app was opened")
+        i.unread.badge = Unread.dock
+        wait(6.5)
+        check(m.notice == nil, "and it goes again")
+        m.config.messages = hears
+
         m.tab = .controls
         if m.allowed {
             m.config.messages = true
@@ -381,9 +402,11 @@ import SwiftUI
         m.hud = Hud(kind: .volume, level: 0.4, muted: true); shot("03-muted")
         m.hud = Hud(kind: .brightness, level: 1); shot("04-brightness")
         for (n, h) in [("focus", Hud(kind: .focus, text: "On")), ("charging", Hud(kind: .power, level: 0.64)), ("headphones", Hud(kind: .headphones, level: 0.8)), ("connected", Hud(kind: .headphones, text: "Connected")), ("mic", Hud(kind: .mic, muted: true, text: "Off")), ("unplugged", Hud(kind: .power, muted: true, text: "Unplugged"))] { m.hud = h; shot("20-" + n) }
-        m.hud = nil; m.notice = Notice(text: "Anna Berg", detail: "Are you coming tonight?", icon: NSWorkspace.shared.icon(forFile: "/System/Applications/Messages.app"), from: "Anna Berg"); shot("26-sender")
-        m.media.now = Media.Now(title: "Neon Harbor", artist: "Kavi Rao", duration: 9, playing: true); shot("27-sender-song"); m.media.now = nil
-        m.notice = Notice(text: "+91 98765 43210", detail: "Hello", from: "+91 98765 43210"); shot("28-sender-number")
+        let chat = NSWorkspace.shared.icon(forFile: "/System/Applications/Messages.app")
+        m.hud = nil; m.notice = Notice(text: "WhatsApp", icon: chat, app: "WhatsApp", count: 53, bare: true); shot("26-count")
+        m.media.now = Media.Now(title: "Neon Harbor", artist: "Kavi Rao", duration: 9, playing: true); shot("27-count-song"); m.media.now = nil
+        m.notice = Notice(text: "Anna Berg", detail: "Are you coming tonight?", icon: chat, from: "Anna Berg", app: "Messages", count: 3); shot("28-count-words")
+        m.notice = Notice(text: "Lunch", detail: "In ten minutes", icon: chat, app: "Calendar", count: 1200); shot("29-count-many")
         m.notice = Notice(text: "Call mum"); shot("05-notice"); m.notice = nil
         let mail = NSWorkspace.shared.icon(forFile: "/System/Applications/Messages.app")
         m.notice = Notice(text: "Anna", detail: "Are you coming tonight?", icon: mail); shot("24-message")

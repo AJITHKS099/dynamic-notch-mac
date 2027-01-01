@@ -69,7 +69,13 @@ import SwiftUI
             read(j)
         }
     }
+    /// A messenger made the sound of a new message: its name and bundle.
+    var chimed: (String, String) -> Void = { _, _ in }
     func read(_ j: [String: Any]) {
+        if j["chime"] != nil {
+            if let n = messenger(name: j["name"] as? String ?? "", site: j["site"] as? String ?? "") { chimed(n, j["bundle"] as? String ?? "") }
+            return
+        }
         guard let t = j["title"] as? String, !t.isEmpty else {
             (now, art, artId, lines, asked, plain, search) = (nil, nil, nil, [], "", "", "")
             return

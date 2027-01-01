@@ -89,13 +89,17 @@ final class Host<V: View>: NSHostingView<V> {
             if !before.isEmpty, before != v { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.say("Updated to version \(v)") } }
             if CommandLine.arguments.contains("--update-now") { model.updater.look(thenInstall: true) }
         }
+        model.media.chimed = { [weak self] in self?.chime($0, bundle: $1) }
         model.media.start()
         model.full = Spaces.fullscreen
         model.agents.told = { [weak self] a in if let self, self.model.config.news, !self.twice(a.kind.rawValue) { self.say(a.news) } }
         notices.heard = { [weak self] in self?.message($0) ?? false }
         focus.heard = { [weak self] in self?.focus($0) }
         focus.start()
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.measure(); self?.lookUnder() } }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] x in
+            let name = (x.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.localizedName
+            MainActor.assumeIsolated { self?.measure(); self?.lookUnder(); if let n = name { self?.unread.opened(n) } }
+        }
         under = every(0.7) { [weak self] in self?.lookUnder() }
         levels = every(0.2) { [weak self] in self?.watchLevels() }
         catcher.got = { [weak self] in self?.model.caught($0) }
@@ -159,7 +163,7 @@ final class Host<V: View>: NSHostingView<V> {
         if let c = click, !model.open {
             let b = model.body, s = model.place.screen
             button.click = { [weak self] in c(); self?.noticeOver() }
-            button.setFrame(CGRect(x: s.midX - b.width / 2, y: s.maxY - b.height, width: b.width, height: n.height), display: true)
+            button.setFrame(CGRect(x: s.midX - b.width / 2, y: s.maxY - b.height, width: b.width, height: n.bare ? b.height : n.height), display: true)
             button.orderFrontRegardless()
         }
         let w = DispatchWorkItem { [weak self] in self?.noticeOver() }
@@ -186,14 +190,41 @@ final class Host<V: View>: NSHostingView<V> {
         agentSaid[who] = now
         return was.map { now.timeIntervalSince($0) < 8 } ?? false
     }
+    private var told: [String: Date] = [:]
+    let unread = Unread()
+    /// The app's own number can be a moment later than its message.
+    private func recount(_ app: String) {
+        for t in [0.4, 1.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in
+                guard let self, let n = self.model.notice, n.app == app, n.count != nil else { return }
+                let c = self.unread.count(app)
+                if c != n.count { withAnimation(.easeOut(duration: 0.2)) { self.model.notice?.count = c } }
+            }
+        }
+    }
+    /// A message that macOS shows no banner for. Only its sound is known, so this says no more than which app it is.
+    func chime(_ name: String, bundle: String) {
+        guard model.config.messages, !model.open, panel.isVisible, Date().timeIntervalSince(told[name] ?? .distantPast) > 4 else { return }
+        let app = NSWorkspace.shared.runningApplications.first { $0.localizedName == name || $0.bundleIdentifier == bundle }?.bundleURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)
+        let count = unread.arrived(name)
+        recount(name)
+        // Several in a row only change the number.
+        if model.notice?.app == name { withAnimation(.easeOut(duration: 0.2)) { model.notice?.count = count }; return }
+        let n = Notice(text: name, icon: app.map { NSWorkspace.shared.icon(forFile: $0.path) }, app: name, count: count, bare: true)
+        tell(n) { if let a = app { NSWorkspace.shared.openApplication(at: a, configuration: NSWorkspace.OpenConfiguration()) } }
+    }
     /// True once the message is on show or in the queue, or was told already.
     func message(_ b: NoticeWatch.Banner) -> Bool {
         guard !model.open, panel.isVisible else { return false }
         let kind: Agent.Kind? = b.app.contains("Claude") ? .claude : b.app.contains("ChatGPT") || b.app.contains("Codex") ? .codex : b.app.contains("Antigravity") ? .antigravity : nil
         if let k = kind, model.config.news, twice(k.rawValue) { return true }
-        let app = NSWorkspace.shared.runningApplications.first { $0.localizedName == b.app }?.bundleURL ?? ["/Applications", "/System/Applications", "/System/Applications/Utilities"].map { URL(fileURLWithPath: "\($0)/\(b.app).app") }.first { FileManager.default.fileExists(atPath: $0.path) }
+        if let m = messenger(name: b.app, site: "") { told[m] = Date() }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let app = NSWorkspace.shared.runningApplications.first { $0.localizedName == b.app }?.bundleURL ?? ["/Applications", "\(home)/Applications", "/System/Applications", "/System/Applications/Utilities"].map { URL(fileURLWithPath: "\($0)/\(b.app).app") }.first { FileManager.default.fileExists(atPath: $0.path) }
         let icon = app.map { NSWorkspace.shared.icon(forFile: $0.path) }
-        let n = model.config.messagesPrivate ? Notice(text: b.app.isEmpty ? "New message" : b.app, detail: "New message", icon: icon) : Notice(text: b.title.isEmpty ? b.app : b.title, detail: b.text, icon: icon, from: sender(app: b.app, title: b.title))
+        let count = unread.arrived(b.app)
+        recount(b.app)
+        let n = model.config.messagesPrivate ? Notice(text: b.app.isEmpty ? "New message" : b.app, detail: "New message", icon: icon, app: b.app, count: count, bare: icon != nil) : Notice(text: b.title.isEmpty ? b.app : b.title, detail: b.text, icon: icon, from: sender(app: b.app, title: b.title), app: b.app, count: count)
         tell(n) {
             // The banner itself knows best where to go. It is gone after a few seconds.
             if !NoticeWatch.press(b), let a = app { NSWorkspace.shared.openApplication(at: a, configuration: NSWorkspace.OpenConfiguration()) }
