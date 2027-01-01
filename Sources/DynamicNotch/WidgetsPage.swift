@@ -6,7 +6,8 @@ struct WidgetsPage: View {
     @ObservedObject var w: Widgets
     /// The page a sample picture begins with.
     static var first = 0
-    @State private var page = WidgetsPage.first
+    @State private var page: Int
+    init(model: Model, w: Widgets) { (self.model, self.w) = (model, w); _page = State(initialValue: model.timerSide ? 1 : Self.first) }
     var body: some View {
         ZStack {
             Group {

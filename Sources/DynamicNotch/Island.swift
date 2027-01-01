@@ -24,6 +24,7 @@ final class Host<V: View>: NSHostingView<V> {
     private var monitors: [Any] = []
     let catcher = Catcher()
     let focus = FocusWatch()
+    let bluetooth = BluetoothWatch()
     private var dragSeen = NSPasteboard(name: .drag).changeCount
     /// Where the mouse is, or where a test says it is.
     var mouse: () -> CGPoint = { NSEvent.mouseLocation }
@@ -64,7 +65,7 @@ final class Host<V: View>: NSHostingView<V> {
         if let m = NSEvent.addLocalMonitorForEvents(matching: moves, handler: { [weak self] e in self?.moved(e.type); return e }) { monitors.append(m) }
         let k = KeyTap.shared
         // Asked on the key thread, so the answers are ones that take no time.
-        k.takes = { $0.isSkip ? Media.helps($0.isForward) : $0.isVolume ? Sound.out.settable : Brightness.level != nil }
+        k.takes = { $0 == .play ? Media.helpsPlay : $0.isSkip ? Media.helps($0.isForward) : $0.isVolume ? Sound.out.settable : Brightness.level != nil }
         k.onKey = { [weak self] in self?.key($0, fine: $1) }
         k.onSign = { [weak self] in self?.sign($0) }
         k.onMuteAll = { [weak self] in
@@ -90,19 +91,27 @@ final class Host<V: View>: NSHostingView<V> {
             if CommandLine.arguments.contains("--update-now") { model.updater.look(thenInstall: true) }
         }
         model.media.chimed = { [weak self] in self?.chime($0, bundle: $1) }
+        model.media.failed = { [weak self] b in
+            let name = NSRunningApplication.runningApplications(withBundleIdentifier: b).first?.localizedName ?? "the player"
+            self?.say(self?.model.allowed == true ? "Press play in \(name) once" : "Allow Accessibility in Settings")
+        }
         model.media.start()
-        model.full = Spaces.fullscreen
-        model.agents.told = { [weak self] a in if let self, self.model.config.news, !self.twice(a.kind.rawValue) { self.say(a.news) } }
+        seeFull()
+        model.agents.told = { [weak self] a in if let self, self.model.config.news, !a.kind.bundles.contains(where: self.model.inFront), !self.twice(a.kind.rawValue) { self.say(a.news) } }
         notices.heard = { [weak self] in self?.message($0) ?? false }
         focus.heard = { [weak self] in self?.focus($0) }
         focus.start()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] x in
             let name = (x.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.localizedName
-            MainActor.assumeIsolated { self?.measure(); self?.lookUnder(); if let n = name { self?.unread.opened(n) } }
+            MainActor.assumeIsolated { self?.seeFull(); self?.measure(); self?.lookUnder(); if let n = name { self?.unread.opened(n); self?.putAway(n) } }
         }
         under = every(0.7) { [weak self] in self?.lookUnder() }
         levels = every(0.2) { [weak self] in self?.watchLevels() }
-        catcher.got = { [weak self] in self?.model.caught($0) }
+        catcher.got = { [weak self] in self?.model.caught($0); if Catcher.isAirDrop($0) { self?.linked(.airdrop, true, "Received") } }
+        bluetooth.heard = { [weak self] in self?.linked(.bluetooth, $0, $0 ? "Connected" : "Disconnected") }
+        AirDropWatch.shared.heard = { [weak self] in self?.linked(.airdrop, $0, $0 ? "Sent" : "Failed") }
+        _ = WifiLink.shared
+        if model.config.news { bluetooth.start() }
         second = every(1) { [weak self] in self?.tick() }
         if !model.config.welcomed {
             model.config.welcomed = true
@@ -124,6 +133,12 @@ final class Host<V: View>: NSHostingView<V> {
 
     private var skipped = Date.distantPast
     func key(_ k: MediaKey, fine: Bool) {
+        if k == .play {
+            guard Date().timeIntervalSince(skipped) > 0.5 else { return }
+            skipped = Date()
+            model.media.command(PlayerCommand.play.rawValue)
+            return
+        }
         if k.isSkip {
             // Held down it comes again and again, and the next song needs a moment to arrive.
             guard Date().timeIntervalSince(skipped) > 1.5 else { return }
@@ -190,6 +205,62 @@ final class Host<V: View>: NSHostingView<V> {
         agentSaid[who] = now
         return was.map { now.timeIntervalSince($0) < 8 } ?? false
     }
+    // MARK: The last message in the open notch
+
+    private var goes: (() -> Void)?, readEnds: DispatchWorkItem?
+    private func keep(_ l: Letter, _ go: @escaping () -> Void) { (model.letter, goes) = (l, go) }
+    func openLetter() {
+        let g = goes, app = model.letter?.app
+        (goes, model.letter) = (nil, nil)
+        setOpen(false)
+        // Or the mouse, still on it, would open the notch again.
+        if let a = app { putAway(a) }
+        g?()
+    }
+    /// The person has seen it, here or in the app itself. It does not come again.
+    func putAway(_ app: String) {
+        if model.letter?.app == app, !model.reading { (goes, model.letter) = (nil, nil) }
+        waiting.removeAll { $0.0.app == app && $0.0.count != nil }
+        if let n = model.notice, n.count != nil, n.app == app { noticeOver() }
+    }
+    private func inUse(_ name: String, _ bundle: String?) -> Bool {
+        guard let f = NSWorkspace.shared.frontmostApplication else { return false }
+        return f.localizedName == name || (bundle != nil && f.bundleIdentifier == bundle)
+    }
+    /// Before the mouse opens the panel: a message that has just come first, and what runs or was chosen last behind it.
+    func arrive() {
+        model.arrive()
+        guard let l = model.letter, Date().timeIntervalSince(l.at) < Letter.fresh else { return }
+        model.reading = true
+        putAway(l.app)
+        readEnds?.cancel()
+        let w = DispatchWorkItem { [weak self] in withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) { self?.read() } }
+        readEnds = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + Letter.shown, execute: w)
+    }
+    private func read() {
+        guard model.reading else { return }
+        model.reading = false
+        (goes, model.letter) = (nil, nil)
+    }
+    /// Who wrote a message without a banner, if the person lets the app read them. macOS writes them down a little after the sound.
+    private func fetch(_ app: String, from box: URL) {
+        let heard = model.letter?.at
+        for t in [0.2, 0.8, 2.0] {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + t) {
+                guard let n = Mailbox.newest(of: app, in: box), abs(n.at.timeIntervalSinceNow) < 20 else { return }
+                DispatchQueue.main.async {
+                    guard self.model.letter?.at == heard, var l = self.model.letter else { return }
+                    l.title = n.title.isEmpty ? l.app : n.title
+                    l.from = sender(app: l.app, title: n.title)
+                    if l != self.model.letter { self.model.letter = l }
+                }
+            }
+        }
+    }
+    /// Another place to read from, for a test.
+    var mailbox = Mailbox.usual
+
     private var told: [String: Date] = [:]
     let unread = Unread()
     /// The app's own number can be a moment later than its message.
@@ -204,14 +275,17 @@ final class Host<V: View>: NSHostingView<V> {
     }
     /// A message that macOS shows no banner for. Only its sound is known, so this says no more than which app it is.
     func chime(_ name: String, bundle: String) {
-        guard model.config.messages, !model.open, panel.isVisible, Date().timeIntervalSince(told[name] ?? .distantPast) > 4 else { return }
+        guard model.config.messages, !model.open, !model.inFront(bundle), !inUse(name, bundle), panel.isVisible, Date().timeIntervalSince(told[name] ?? .distantPast) > 4 else { return }
         let app = NSWorkspace.shared.runningApplications.first { $0.localizedName == name || $0.bundleIdentifier == bundle }?.bundleURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)
+        let go = { if let a = app { NSWorkspace.shared.openApplication(at: a, configuration: NSWorkspace.OpenConfiguration()) } }
+        keep(Letter(app: name, title: name, text: "New message", icon: app.map { NSWorkspace.shared.icon(forFile: $0.path) }), go)
+        if !model.config.messagesPrivate { fetch(bundle, from: mailbox) }
         let count = unread.arrived(name)
         recount(name)
         // Several in a row only change the number.
         if model.notice?.app == name { withAnimation(.easeOut(duration: 0.2)) { model.notice?.count = count }; return }
         let n = Notice(text: name, icon: app.map { NSWorkspace.shared.icon(forFile: $0.path) }, app: name, count: count, bare: true)
-        tell(n) { if let a = app { NSWorkspace.shared.openApplication(at: a, configuration: NSWorkspace.OpenConfiguration()) } }
+        tell(n, click: go)
     }
     /// True once the message is on show or in the queue, or was told already.
     func message(_ b: NoticeWatch.Banner) -> Bool {
@@ -221,14 +295,18 @@ final class Host<V: View>: NSHostingView<V> {
         if let m = messenger(name: b.app, site: "") { told[m] = Date() }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let app = NSWorkspace.shared.runningApplications.first { $0.localizedName == b.app }?.bundleURL ?? ["/Applications", "\(home)/Applications", "/System/Applications", "/System/Applications/Utilities"].map { URL(fileURLWithPath: "\($0)/\(b.app).app") }.first { FileManager.default.fileExists(atPath: $0.path) }
+        // The person is in that app already and sees it there.
+        if inUse(b.app, app.flatMap { Bundle(url: $0)?.bundleIdentifier }) { return true }
         let icon = app.map { NSWorkspace.shared.icon(forFile: $0.path) }
         let count = unread.arrived(b.app)
         recount(b.app)
         let n = model.config.messagesPrivate ? Notice(text: b.app.isEmpty ? "New message" : b.app, detail: "New message", icon: icon, app: b.app, count: count, bare: icon != nil) : Notice(text: b.title.isEmpty ? b.app : b.title, detail: b.text, icon: icon, from: sender(app: b.app, title: b.title), app: b.app, count: count)
-        tell(n) {
+        let go = {
             // The banner itself knows best where to go. It is gone after a few seconds.
             if !NoticeWatch.press(b), let a = app { NSWorkspace.shared.openApplication(at: a, configuration: NSWorkspace.OpenConfiguration()) }
         }
+        keep(Letter(app: b.app, title: n.text, text: n.from == nil ? n.detail : "New message", icon: icon, from: n.from), go)
+        tell(n, click: go)
         return model.notice != nil
     }
 
@@ -244,9 +322,14 @@ final class Host<V: View>: NSHostingView<V> {
         }
         gone()
     }
+    private func seeFull() {
+        let full = Spaces.fullscreen, app = full ? NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "" : ""
+        if full != model.full { model.full = full }
+        if app != model.fullApp { model.fullApp = app }
+    }
     private func arrived() {
         vanish.arrived(now: ProcessInfo.processInfo.systemUptime)
-        model.full = Spaces.fullscreen
+        seeFull()
         gone()
     }
     private func gone() {
@@ -288,7 +371,13 @@ final class Host<V: View>: NSHostingView<V> {
             let b = model.body
             return CGRect(x: p.screen.midX - b.width / 2, y: p.screen.maxY - b.height, width: b.width, height: b.height + 2).insetBy(dx: -8, dy: -8).contains(m)
         }
-        let r = p.notchRect, w = max(model.rest.width, r.width)
+        let r = p.notchRect
+        // A message can be read from anywhere on it.
+        if let n = model.notice, n.count != nil, model.hud == nil {
+            let b = model.body
+            return CGRect(x: r.midX - b.width / 2, y: p.screen.maxY - b.height, width: b.width, height: b.height + 2).contains(m)
+        }
+        let w = max(model.rest.width, r.width)
         // The top row of the screen counts too.
         return CGRect(x: r.midX - w / 2 + model.shift, y: r.minY, width: w, height: r.height + 2).contains(m)
     }
@@ -301,6 +390,7 @@ final class Host<V: View>: NSHostingView<V> {
             let i = self.inside()
             let want = self.vanish.hidden ? nil : self.hover.tick(open: self.model.open, inside: i, held: self.model.holds > 0 || typing, full: self.model.full, now: ProcessInfo.processInfo.systemUptime)
             if want == true, NSEvent.pressedMouseButtons != 0 { return }
+            if want == true { self.arrive() }
             if let w = want { self.setOpen(w) }
             if !self.model.open, !i { self.pointer?.invalidate(); self.pointer = nil }
         }
@@ -322,6 +412,8 @@ final class Host<V: View>: NSHostingView<V> {
     private func close() {
         model.open = false
         model.settings = false
+        readEnds?.cancel()
+        read()
         panel.ignoresMouseEvents = true
         panel.makeFirstResponder(nil)
         model.phone.stop()
@@ -437,6 +529,10 @@ final class Host<V: View>: NSHostingView<V> {
         // The room's light moves the brightness too, but slowly.
         else if let was = o.light.first, abs(b - was) >= 0.03 { show(Hud(kind: .brightness, level: b)) }
     }
+    private func linked(_ k: Hud.Kind, _ on: Bool, _ text: String) {
+        guard !model.open, model.config.news else { return }
+        show(Hud(kind: k, muted: !on, text: text, link: true), for: 2.4)
+    }
     func heard(_ n: Signals) {
         let changes = signals?.changes(to: n) ?? []
         signals = n
@@ -449,6 +545,9 @@ final class Host<V: View>: NSHostingView<V> {
             case .saver(let on): Hud(kind: .saver, muted: !on, text: on ? "On" : "Off")
             case .mic(let on): Hud(kind: .mic, muted: !on, text: on ? "On" : "Off")
             case .wifi(let on): Hud(kind: .wifi, muted: !on, text: on ? "On" : "Off")
+            case .link(let on): Hud(kind: .wifi, muted: !on, text: on ? "Connected" : "Disconnected", link: true)
+            case .bluetooth(let on): Hud(kind: .bluetooth, muted: !on, text: on ? "On" : "Off")
+            case .airdrop(let who): Hud(kind: .airdrop, muted: who == "Off", text: who)
             }
             show(h, for: 2.4)
         }
@@ -462,9 +561,9 @@ final class Host<V: View>: NSHostingView<V> {
         // The open panel covers no banner, so macOS shows them itself meanwhile.
         notices.on = model.config.messages && model.allowed && !model.open && !notices.gaveUp
         if !model.config.messages { notices.again() }
-        let full = Spaces.fullscreen
-        if full != model.full { model.full = full }
+        seeFull()
         if model.config.news {
+            bluetooth.start()
             devices()
             look()
         }

@@ -8,7 +8,7 @@ import SwiftUI
 
 @MainActor final class Media: ObservableObject {
     struct Now: Equatable {
-        var title = "", artist = "", bundle: String?, duration = 0.0, elapsed = 0.0, at = Date(), playing = false
+        var title = "", artist = "", bundle: String?, app: String?, duration = 0.0, elapsed = 0.0, at = Date(), playing = false
         /// Whether the player itself can skip.
         var next = true, previous = true
         /// Plays beside the player that macOS names, such as music after a voice message. macOS hands every command to
@@ -16,11 +16,30 @@ import SwiftUI
         var far = false
         func position(_ t: Date) -> Double { (elapsed + (playing ? t.timeIntervalSince(at) : 0)).clamped(0, max(duration, 0.01)) }
     }
-    @Published var now: Now? { didSet { Self.lock.lock(); Self.stuck = now.map { $0.far ? (false, false) : ($0.duration > 0 && !$0.next, $0.duration > 0 && !$0.previous) } ?? (false, false); Self.lock.unlock() } }
-    nonisolated(unsafe) private static var stuck = (next: false, previous: false)
+    @Published var now: Now? { didSet { keys() } }
+    /// Just paused: the song stays beside the notch a moment longer, with a sign.
+    @Published private(set) var resting = false
+    private var rested: DispatchWorkItem?
+    private func rest(_ on: Bool) {
+        rested?.cancel()
+        if on != resting { resting = on }
+        guard on else { return }
+        let w = DispatchWorkItem { [weak self] in self?.resting = false }
+        rested = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: w)
+    }
+    /// The last thing macOS heard was only a message.
+    private var stray = false { didSet { keys() } }
+    private func keys() { let far = stray || now?.far == true; Self.lock.lock(); Self.stuck = far ? (true, true, true) : now.map { ($0.duration > 0 && !$0.next, $0.duration > 0 && !$0.previous, false) } ?? (false, false, false); Self.lock.unlock() }
+    nonisolated(unsafe) private static var stuck = (next: false, previous: false, play: false)
     nonisolated private static let lock = NSLock()
     /// Whether the player turns this key away, so that the app has to help. Asked on the key thread.
     nonisolated static func helps(_ forward: Bool) -> Bool { lock.lock(); defer { lock.unlock() }; return forward ? stuck.next : stuck.previous }
+    /// Whether macOS would give the play key to a message.
+    nonisolated static var helpsPlay: Bool { lock.lock(); defer { lock.unlock() }; return stuck.play }
+    /// Presses a button of a player that macOS does not name. Says whether that worked.
+    var remote: (PlayerCommand, String, @escaping @MainActor (Bool) -> Void) -> Void = Remote.press
+    var failed: (String) -> Void = { _ in }
     @Published var art: NSImage?
     @Published var tint = Color(red: 0.93, green: 0.35, blue: 0.5)
     @Published var lines: [LyricLine] = []
@@ -76,7 +95,9 @@ import SwiftUI
             if let n = messenger(name: j["name"] as? String ?? "", site: j["site"] as? String ?? "") { chimed(n, j["bundle"] as? String ?? "") }
             return
         }
+        stray = j["far"] as? Bool == true
         guard let t = j["title"] as? String, !t.isEmpty else {
+            rest(false)
             (now, art, artId, lines, asked, plain, search) = (nil, nil, nil, [], "", "", "")
             return
         }
@@ -88,8 +109,10 @@ import SwiftUI
         n.at = (j["at"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? Date()
         n.playing = j["playing"] as? Bool ?? false
         if !n.playing { n.at = Date() }
+        n.app = j["app"] as? String ?? from
         n.far = j["far"] as? Bool ?? false
         (n.next, n.previous) = (j["next"] as? Bool ?? true, j["previous"] as? Bool ?? true)
+        if n.playing || n.title != now?.title { rest(false) } else if now?.playing == true { rest(true) }
         now = n
         let id = j["artId"] as? String
         if let a = j["art"] as? String, let d = Data(base64Encoded: a), let i = NSImage(data: d) { (art, artId, tint) = (i, id, Self.tint(i)) }
@@ -97,10 +120,15 @@ import SwiftUI
         words(n, raw: t)
     }
     static let browsers = ["brave", "chrome", "chromium", "safari", "firefox", "edgemac", "opera", "vivaldi", "webkit", "thebrowser", "helium", "zen"]
-    func command(_ n: Int) { if now?.far == true { return }; try? input?.write(contentsOf: Data("c\(n)\n".utf8)) }
+    private func far(_ c: PlayerCommand) -> Bool {
+        guard stray || now?.far == true else { return false }
+        if let b = now?.app { remote(c, b) { [weak self] ok in if !ok { self?.failed(b) } } }
+        return true
+    }
+    func command(_ n: Int) { if let c = PlayerCommand(rawValue: n), far(c) { return }; try? input?.write(contentsOf: Data("c\(n)\n".utf8)) }
     /// A page that cannot skip is sent to its end, where its own autoplay goes on.
-    func next() { if let n = now, !n.next, n.duration > 0 { seek(max(n.duration - 0.3, 0)); if !n.playing { command(0) } } else { command(4) } }
-    func previous() { if let n = now, !n.previous, n.duration > 0 { seek(0) } else { command(5) } }
+    func next() { if far(.next) { return }; if let n = now, !n.next, n.duration > 0 { seek(max(n.duration - 0.3, 0)); if !n.playing { command(0) } } else { command(4) } }
+    func previous() { if far(.previous) { return }; if let n = now, !n.previous, n.duration > 0 { seek(0) } else { command(5) } }
     func seek(_ to: Double) {
         if now?.far == true { return }
         try? input?.write(contentsOf: Data("s\(to)\n".utf8))

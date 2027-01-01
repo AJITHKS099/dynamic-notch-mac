@@ -358,6 +358,25 @@ public func noticeApp(_ about: String, title: String) -> String {
     return about.components(separatedBy: ", ").first ?? ""
 }
 private let messengers = ["whatsapp", "messages", "telegram", "signal", "messenger"]
+/// Whether what `source` plays or says belongs to the app `front`. Web apps made with Chrome and its relatives have a name
+/// of their own, but what they play goes by the browser's. Those from Safari are told apart by macOS.
+public func isSameApp(_ source: String, as front: String) -> Bool {
+    let (s, f) = (source.lowercased(), front.lowercased())
+    return !s.isEmpty && (s == f || f.hasPrefix(s + ".app."))
+}
+/// One notification as Notification Center keeps it: a property list with the request inside.
+public struct StoredNotice: Equatable {
+    public var title: String, text: String, at: Date
+    public init?(_ d: Data) {
+        guard let p = try? PropertyListSerialization.propertyList(from: d, format: nil) as? [String: Any], let r = p["req"] as? [String: Any] else { return nil }
+        // Words that the app has translated come as a list, the key first.
+        func words(_ k: String) -> String { (r[k] as? String ?? (r[k] as? [Any])?.first as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        title = words("titl")
+        text = [words("subt"), words("body")].filter { !$0.isEmpty }.joined(separator: " · ")
+        at = Date(timeIntervalSinceReferenceDate: (p["date"] as? NSNumber)?.doubleValue ?? 0)
+        if title.isEmpty, text.isEmpty { return nil }
+    }
+}
 /// The name to show for a messenger that made a sound, by its own name or by its site in a browser. Nil for other apps.
 public func messenger(name: String, site: String) -> String? {
     let n = String(String.UnicodeScalarView(name.unicodeScalars.filter { ![0x200E, 0x200F].contains($0.value) })), a = n.lowercased()

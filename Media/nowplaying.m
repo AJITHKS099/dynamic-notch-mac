@@ -69,6 +69,10 @@ static void heard(id client, NSDictionary *i) {
     double length = [i[@"kMRMediaRemoteNowPlayingInfoDuration"] doubleValue];
     if (during || !(length > 0 && length <= 2.5)) return;
     during = YES;
+    // macOS can report one sound twice, such as when the page comes to the front.
+    static NSDate *before;
+    NSDate *at = i[@"kMRMediaRemoteNowPlayingInfoTimestamp"];
+    if ([at isKindOfClass:NSDate.class]) { if ([at isEqual:before]) return; before = at; }
     NSMutableDictionary *d = [NSMutableDictionary dictionaryWithObject:@YES forKey:@"chime"];
     NSString *app = ParentOf ? (__bridge NSString *)ParentOf(client) : nil, *called = TitleOf ? (__bridge NSString *)TitleOf(client) : nil;
     d[@"bundle"] = app.length ? app : name(client);
@@ -76,6 +80,14 @@ static void heard(id client, NSDictionary *i) {
     id site = i[@"kMRMediaRemoteNowPlayingInfoTitle"];
     if ([site isKindOfClass:NSString.class]) d[@"site"] = site;
     put(d);
+}
+
+/// A messenger. Its voice messages show while they play, but afterwards the music before them counts again.
+static BOOL talks(id client) {
+    if (!client) return NO;
+    NSString *all = [NSString stringWithFormat:@"%@ %@", TitleOf ? (__bridge NSString *)TitleOf(client) : @"", name(client)].lowercaseString;
+    for (NSString *n in @[@"whatsapp", @"telegram", @"signal", @"messenger", @"mobilesms"]) if ([all containsString:n]) return YES;
+    return NO;
 }
 
 /// macOS names one player, and keeps to it when it has ended: after a voice message it is still the messenger, while
@@ -90,23 +102,25 @@ static void choose(void (^done)(id other)) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), q, ^{ end(nil); });
     Info(q, ^(CFDictionaryRef rawInfo) {
         NSDictionary *info = [(__bridge NSDictionary *)rawInfo copy];
-        BOOL sound = chime(info);
+        BOOL ring = chime(info);
         Playing(q, ^(Boolean playing) {
-            if (!playing || !sound) heard(nil, nil);
-            if (playing && !sound) return end(nil);
+            if (!playing || !ring) heard(nil, nil);
+            if (playing && !ring) return end(nil);
             Client(q, ^(id named) {
-                if (playing && sound) heard(named, info);
+                if (playing && ring) heard(named, info);
+                BOOL sound = ring || talks(named);
                 Clients(q, ^(CFArrayRef raw) {
                     NSArray *all = [(__bridge NSArray *)raw copy];
-                    NSMutableArray *live = [NSMutableArray array];
+                    NSMutableArray *live = [NSMutableArray array], *rest = [NSMutableArray array];
                     dispatch_group_t g = dispatch_group_create();
                     for (id c in all) {
                         if ([key(c) isEqual:key(named)]) continue;
                         dispatch_group_enter(g);
                         StateFor(c, Origin(), q, ^(uint32_t state) {
-                            if (state != 1) return dispatch_group_leave(g);
+                            if (state != 1 && state != 2) return dispatch_group_leave(g);
                             InfoFor(c, Origin(), NO, q, ^(CFDictionaryRef i) {
-                                if (!chime((__bridge NSDictionary *)i)) [live addObject:c];
+                                NSDictionary *what = (__bridge NSDictionary *)i;
+                                if (!chime(what) && (state == 1 || (!talks(c) && what[@"kMRMediaRemoteNowPlayingInfoTitle"]))) [state == 1 ? live : rest addObject:c];
                                 dispatch_group_leave(g);
                             });
                         });
@@ -115,7 +129,8 @@ static void choose(void (^done)(id other)) {
                         for (id c in live) if ([key(c) isEqual:last]) return end(c);
                         if (live.count) return end(live.firstObject);
                         if (last && ![last isEqual:key(named)]) for (id c in all) if ([key(c) isEqual:last]) return end(c);
-                        end(sound ? NSNull.null : nil);
+                        // After a message any player that waits is better than the message.
+                        end(sound ? rest.firstObject ?: NSNull.null : nil);
                     });
                 });
             });
@@ -143,7 +158,7 @@ static void tell(BOOL always) {
             answered = mine;
             if (other || shown) canNext = canPrevious = nil;
             shown = other;
-            if (client && PidOf && Bundle) last = key(client);
+            if (client && PidOf && Bundle && !talks(client)) last = key(client);
             NSMutableDictionary *d = [NSMutableDictionary dictionary];
             id (^get)(NSString *) = ^id(NSString *k) { return i[[@"kMRMediaRemoteNowPlayingInfo" stringByAppendingString:k]]; };
             NSDictionary *names = @{@"title": @"Title", @"artist": @"Artist", @"album": @"Album"};
@@ -159,6 +174,9 @@ static void tell(BOOL always) {
             if (canNext) d[@"next"] = canNext;
             if (canPrevious) d[@"previous"] = canPrevious;
             if (bundle) d[@"bundle"] = bundle;
+            // A web page plays in a helper, which says whose it is.
+            NSString *app = client && ParentOf ? (__bridge NSString *)ParentOf(client) : nil;
+            if (app.length) d[@"app"] = app;
             if (other) d[@"far"] = @YES;
             NSData *art = get(@"ArtworkData");
             BOOL has = [art isKindOfClass:NSData.class] && art.length > 0 && art.length < 8000000;
@@ -169,7 +187,7 @@ static void tell(BOOL always) {
             lastArt = d[@"artId"];  // Without one the app has dropped its picture too, so the same one has to go out again.
             put(d);
         };
-        if (other == NSNull.null) return with(@{}, NO, nil);
+        if (other == NSNull.null) return with(@{}, NO, nil);  // Sent with `far`: the keys must not play the message again.
         if (other) {
             StateFor(other, Origin(), q, ^(uint32_t state) {
                 InfoFor(other, Origin(), YES, q, ^(CFDictionaryRef raw) { with([(__bridge NSDictionary *)raw copy], state == 1, other); });

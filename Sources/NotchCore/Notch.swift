@@ -38,7 +38,7 @@ public extension Comparable {
 public enum MediaKey: Int {
     case volumeUp = 0, volumeDown = 1, brightnessUp = 2, brightnessDown = 3, mute = 7
     /// Keyboards send one pair or the other.
-    case next = 17, previous = 18, fast = 19, rewind = 20
+    case play = 16, next = 17, previous = 18, fast = 19, rewind = 20
     public var isSkip: Bool { rawValue >= 17 }
     public var isForward: Bool { self == .next || self == .fast }
     public var isVolume: Bool { self == .volumeUp || self == .volumeDown || self == .mute }
@@ -54,17 +54,36 @@ public enum MediaKey: Int {
     }
 }
 
+public enum PlayerCommand: Int {
+    case play = 2, next = 4, previous = 5
+    /// How well the words on a page's button fit: 2 for the player's own, 1 for one that only looks like it. Nil for others.
+    public func fits(_ label: String) -> Int? {
+        let l = label.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = self == .play ? ["play", "pause", "replay"] : self == .next ? ["next", "next video", "next track", "next song", "skip to next"] : ["previous", "previous video", "previous track", "previous song", "skip to previous"]
+        // YouTube writes "Pause keyboard shortcut k" or "Pause (k)".
+        if words.contains(where: { l.hasPrefix($0 + " keyboard shortcut") || l.hasPrefix($0 + " (") }) { return 2 }
+        return words.contains(l) ? 1 : nil
+    }
+}
+
 /// Things about the Mac whose changes the closed notch shows: a symbol on the left, how it stands on the right.
 public struct Signals: Equatable {
-    public enum Change: Equatable { case power(Bool), low(Double), saver(Bool), mic(Bool), wifi(Bool) }
+    public enum Change: Equatable { case power(Bool), low(Double), saver(Bool), mic(Bool), wifi(Bool), link(Bool), bluetooth(Bool), airdrop(String) }
     /// Nil where it cannot be told.
     public var plugged: Bool?, battery: Double?, saver: Bool, micOff: Bool, wifi: Bool
-    public init(plugged: Bool?, battery: Double?, saver: Bool, micOff: Bool, wifi: Bool) {
+    /// Whether Wi-Fi has a network, whether Bluetooth is on, and who may send by AirDrop.
+    public var link: Bool?, bluetooth: Bool?, airdrop: String?
+    public init(plugged: Bool?, battery: Double?, saver: Bool, micOff: Bool, wifi: Bool, link: Bool? = nil, bluetooth: Bool? = nil, airdrop: String? = nil) {
         (self.plugged, self.battery, self.saver, self.micOff, self.wifi) = (plugged, battery, saver, micOff, wifi)
+        (self.link, self.bluetooth, self.airdrop) = (link, bluetooth, airdrop)
     }
     public func changes(to n: Signals) -> [Change] {
         var out: [Change] = []
         if wifi != n.wifi { out.append(.wifi(n.wifi)) }
+        // Without Wi-Fi there is no network either, and that goes without saying.
+        if n.wifi, let a = link, let b = n.link, a != b { out.append(.link(b)) }
+        if let a = bluetooth, let b = n.bluetooth, a != b { out.append(.bluetooth(b)) }
+        if let a = airdrop, let b = n.airdrop, a != b { out.append(.airdrop(b)) }
         if saver != n.saver { out.append(.saver(n.saver)) }
         if n.plugged == false, let a = battery, let b = n.battery, let at = [0.1, 0.2].first(where: { a > $0 && b <= $0 }) { out.append(.low(at)) }
         if let a = plugged, let b = n.plugged, a != b { out.append(.power(b)) }

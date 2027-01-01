@@ -44,7 +44,7 @@ struct MusicPage: View {
                         RoundButton(icon: "backward.fill", size: 14) { media.previous() }.help(n.previous ? "Previous" : "Back to the start")
                         RoundButton(icon: n.playing ? "pause.fill" : "play.fill", size: 19) { media.command(2) }
                         RoundButton(icon: "forward.fill", size: 14) { media.next() }.help(n.next ? "Next" : "To the end. This player has no next button, so its autoplay takes over.")
-                    }.disabled(n.far).opacity(n.far ? 0.3 : 1).help(n.far ? "Another app was the last to play, and macOS gives the buttons to that one. Start this again in its own app to use them here." : "")
+                    }
                 }
                 TimelineView(.animation(minimumInterval: 1 / 60, paused: !n.playing)) { t in
                     let at = n.position(t.date)
@@ -835,12 +835,15 @@ struct SettingsView: View {
                     if !Behind.allowed { Pill(text: "Allow", on: true) { _ = CGRequestScreenCaptureAccess(); openPane("com.apple.preference.security?Privacy_ScreenCapture") } }
                     toggle($model.config.lyrics)
                 }
-                row("Say what happens", "When an AI agent finishes or needs you, and when Focus, the charger, headphones, the microphone or Wi-Fi change.") { toggle($model.config.news) }
+                row("Say what happens", "When an AI agent finishes or needs you, and when Focus, the charger, headphones, the microphone, Wi-Fi, Bluetooth or AirDrop change.") { toggle($model.config.news) }
                 SyncLog(media: model.media, syncs: model.media.syncs)
                 row("Messages from other apps", !model.allowed ? "Needs the Accessibility permission above." : island.notices.gaveUp ? "This does not work with your version of macOS at the moment, so macOS shows its own banners again. Switch it off and on to try once more." : "Notifications come out of the notch instead of the corner. Click one to open it. They still go to Notification Center, and Do Not Disturb counts. Read on this Mac only, never kept.") { toggle($model.config.messages) }
                 if model.config.messages { row("Hide what they say", "Shows only which app it is.") { toggle($model.config.messagesPrivate) } }
                 if model.config.messages, !model.config.messagesPrivate { row("Pictures of the senders", contacts == .authorized ? "From Contacts, for those with the same name there. Others show their initials." : "Senders show their initials. With Contacts allowed, their pictures.") {
                     if contacts != .authorized { Pill(text: "Allow", on: true) { Task { if Faces.status == .notDetermined { await Faces.ask() } else { openPane("com.apple.preference.security?Privacy_Contacts") }; contacts = Faces.status } } }
+                } }
+                if model.config.messages, !model.config.messagesPrivate { row("Senders of messages without a banner", Mailbox.allowed ? "Allowed. WhatsApp from Safari shows who wrote when you rest the mouse on the notch." : "macOS shows no banner for some web apps, such as WhatsApp from Safari. With Full Disk Access the notch can look up the newest one in Notification Center and say who wrote. It reads nothing else and keeps nothing. Already on there? Remove it with the minus button and add it again. Then open the app again.") {
+                    if !Mailbox.allowed { Pill(text: "Allow", on: true) { openPane("com.apple.preference.security?Privacy_AllFiles") } }
                 } }
                 row("Open sites in", nil) {
                     Menu(browsers.first { $0.id == model.config.browser }?.name ?? "Default browser") {

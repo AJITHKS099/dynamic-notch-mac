@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 import NotchCore
 import SwiftUI
 
@@ -45,6 +46,19 @@ import SwiftUI
         var charged = calm; charged.plugged = true
         i.heard(charged)
         check(m.hud?.kind == .power, "so does the charger")
+        var net = calm; (net.link, net.bluetooth, net.airdrop) = (true, true, "Everyone")
+        i.heard(net)
+        var lost = net; lost.link = false
+        i.heard(lost); check(m.hud == Hud(kind: .wifi, muted: true, text: "Disconnected", link: true), "a lost network shows")
+        i.heard(net); check(m.hud == Hud(kind: .wifi, text: "Connected", link: true), "and a new one")
+        var tooth = net; tooth.bluetooth = false
+        i.heard(tooth); check(m.hud?.kind == .bluetooth && m.hud?.text == "Off", "so does Bluetooth")
+        i.heard(net)
+        var senders = net; senders.airdrop = "Contacts"
+        i.heard(senders); check(m.hud?.kind == .airdrop && m.hud?.text == "Contacts", "and who may send by AirDrop")
+        i.heard(calm)
+        AirDropWatch.shared.heard(true); check(m.hud?.text == "Sent", "and that something was sent")
+        wait(0.8)
         let real = Signals.read()
         print("Signals now: \(real)")
         wait(2.8)
@@ -218,6 +232,81 @@ import SwiftUI
         m.full = Spaces.fullscreen
         check(!m.open, "and closes there")
 
+        do {
+            let w = NSWindow(contentRect: CGRect(x: 60, y: 60, width: 300, height: 120), styleMask: [.titled], backing: .buffered, defer: false), page = WKWebView(frame: CGRect(x: 0, y: 0, width: 300, height: 120))
+            w.isReleasedWhenClosed = false
+            w.contentView = page
+            page.loadHTMLString("<button>Play all</button><button>Play</button><button aria-label='Play keyboard shortcut k' onclick=\"document.title='play'\">x</button><a href='#' role=button aria-label='Next keyboard shortcut SHIFT+n' onclick=\"document.title='next'\">y</a>", baseURL: nil)
+            w.orderFrontRegardless(); wait(1.5)
+            for (c, t) in [(PlayerCommand.play, "play"), (.next, "next")] {
+                var ok: Bool?
+                DispatchQueue.global().async { let r = Remote.page(c, [getpid()]); DispatchQueue.main.async { ok = r } }
+                for _ in 0..<60 where ok == nil { wait(0.1) }
+                wait(0.3)
+                if ok == true { check(page.title == t, "the page's own \(t) button is pressed (\(page.title ?? ""))") } else { print("SKIP the page's buttons cannot be reached here (\(ok.map { "\($0)" } ?? "no answer"))") }
+            }
+            w.close()
+        }
+
+        // What runs comes first, and the page that was chosen comes back after it.
+        func hover(_ on: Bool) { i.mouse = on ? { CGPoint(x: m.place.screen.midX, y: m.place.screen.maxY - 5) } : { CGPoint(x: 100, y: 100) }; if on { i.track() }; wait(0.6) }
+        let song = m.media.now
+        m.letter = nil; m.tab = .web; m.media.now = nil
+        hover(true); check(m.open && m.tab == .web, "with nothing running it opens where it was left"); hover(false)
+        m.media.now = Media.Now(title: "x", artist: "y", duration: 100, elapsed: 1, at: Date(), playing: true)
+        hover(true); check(m.tab == .music, "with a song it opens on the music"); hover(false)
+        m.widgets.timerEnd = Date().addingTimeInterval(300)
+        hover(true); check(m.tab == .widgets && m.timerSide, "with a timer it opens on the timer"); hover(false)
+        // Over fullscreen apps too, but the song not over its own player.
+        m.media.now = Media.Now(title: "x", artist: "y", app: "test.player", duration: 100, elapsed: 1, at: Date(), playing: true)
+        (m.full, m.fullApp) = (true, "test.other")
+        check(m.sides.left > 0 && m.sides.right > 0 && m.song, "song and timer show over another app in fullscreen")
+        m.fullApp = "test.player"
+        check(!m.song && m.sides.right > 0, "over the player only the timer does")
+        m.widgets.timerEnd = nil
+        check(m.side == 0, "and without one nothing")
+        let asks = m.config.messages; m.config.messages = true
+        m.media.read(["chime": true, "name": "WhatsApp", "site": "web.whatsapp.com", "bundle": "test.player"])
+        check(m.notice == nil && m.letter == nil, "a message does not show over its own app either")
+        m.config.messages = asks
+        (m.full, m.fullApp) = (Spaces.fullscreen, "")
+        m.widgets.timerEnd = nil; m.media.now = nil
+        check(m.config.tab == .web, "neither is remembered as chosen")
+        m.media.now = nil
+        hover(true); check(m.tab == .web, "and afterwards the chosen page is back"); hover(false)
+
+        // Notification Center's store, made up, with the columns that are read.
+        let box = Store.dir.appendingPathComponent("box.db"), hears2 = m.config.messages
+        try? FileManager.default.removeItem(at: box)
+        func stored(_ title: String, _ body: String) -> String { (try! PropertyListSerialization.data(fromPropertyList: ["date": Date().timeIntervalSinceReferenceDate, "req": ["titl": title, "body": body]] as [String: Any], format: .binary, options: 0)).map { String(format: "%02x", $0) }.joined() }
+        let sq = Process()
+        (sq.executableURL, sq.arguments) = (URL(fileURLWithPath: "/usr/bin/sqlite3"), [box.path, "CREATE TABLE app(app_id INTEGER PRIMARY KEY, identifier VARCHAR); CREATE TABLE record(rec_id INTEGER PRIMARY KEY, app_id INTEGER, data BLOB); INSERT INTO app VALUES(1,'test.chat'),(2,'test.other'); INSERT INTO record VALUES(1,1,x'\(stored("Old", "old"))'),(2,1,x'\(stored("Anna Berg", "Are you coming tonight?"))'),(3,2,x'\(stored("Somebody", "else"))');"])
+        try? sq.run(); sq.waitUntilExit()
+        (i.mailbox, m.config.messages) = (box, true)
+        for _ in 0..<80 where m.notice != nil || m.hud != nil { wait(0.1) }
+        m.media.read(["chime": true, "name": "WhatsApp", "site": "web.whatsapp.com", "bundle": "test.chat"])
+        check(m.letter?.title == "WhatsApp" && m.letter?.text == "New message", "a message without words says so")
+        wait(1.2)
+        check(m.letter?.title == "Anna Berg" && m.letter?.text == "New message" && m.letter?.from == "Anna Berg", "who wrote comes from Notification Center")
+        hover(true); check(m.open && m.reading && m.notice == nil, "the mouse finds the message first")
+        wait(Letter.shown)
+        check(m.open && !m.reading && m.tab == .web, "and the usual page after a few seconds")
+        hover(false)
+        hover(true); check(!m.reading && m.letter == nil, "it is shown once, and not at the next visit"); hover(false)
+        m.letter = Letter(app: "WhatsApp", title: "Anna Berg", text: "New message")
+        m.notice = Notice(text: "WhatsApp", app: "WhatsApp", count: 1, bare: true)
+        i.putAway("Notes"); check(m.letter != nil && m.notice != nil, "opening another app leaves it")
+        i.putAway("WhatsApp"); wait(0.5); check(m.letter == nil && m.notice == nil, "opening its own app puts it away")
+        m.letter = Letter(app: "WhatsApp", title: "Anna Berg", text: "New message")
+        hover(true)
+        // The hand is on the words, and the closed message is still there.
+        m.notice = Notice(text: "Anna Berg", detail: "Hello", app: "WhatsApp", count: 1)
+        i.mouse = { CGPoint(x: m.place.screen.midX, y: m.place.screen.maxY - 60) }
+        i.openLetter(); wait(0.6); check(!m.open && m.letter == nil && m.notice == nil, "a click on it closes the notch and is done with it"); hover(false)
+        (i.mailbox, m.config.messages) = (Mailbox.usual, hears2)
+        for _ in 0..<80 where m.notice != nil { wait(0.1) }
+        m.media.now = song
+
         var words: [LyricLine] = [], end = false
         Task {
             let n = songNames(title: "Katy Perry - Harleys In Hawaii (Official)", artist: "KatyPerryVEVO", browser: true)
@@ -254,6 +343,19 @@ import SwiftUI
             f.read(["title": "Song", "artist": "Me", "elapsed": 5.0, "at": t.timeIntervalSince1970, "playing": true, "far": true])
             f.seek(50)
             check(f.now?.far == true && f.now?.elapsed == 5, "music beside another player shows, and its place is not moved in vain")
+            var pressed: [PlayerCommand] = []
+            f.remote = { c, b, done in if b == "test.player" { pressed.append(c) }; done(true) }
+            f.read(["title": "Song", "artist": "Me", "playing": false, "far": true, "app": "test.player"])
+            check(f.resting, "a pause shows for a moment")
+            f.command(2); f.next(); f.previous()
+            check(pressed == [.play, .next, .previous] && Media.helpsPlay && Media.helps(true), "its buttons and the keyboard go to the music, not to the message")
+            f.read(["title": "", "playing": false, "far": true])
+            check(Media.helpsPlay, "and with no music the play key does not repeat the message")
+            f.read(["title": "Song", "artist": "Me", "playing": true, "app": "test.player"])
+            check(!Media.helpsPlay && !f.resting, "otherwise macOS keeps its play key")
+            f.read(["title": "Song", "artist": "Me", "playing": false, "app": "test.player"]); wait(2.5)
+            check(!f.resting, "the sign for the pause goes again")
+            m.media.now = m.media.now
             f.now = Media.Now(title: "Trial", artist: "Me", duration: 200, elapsed: 30, at: t, playing: true)
             f.syncs.add(Sync(song: Syncs.key("Trial", "Me", 200), title: "Trial", artist: "Me", shift: 0, lines: [LyricLine(at: 10, text: "a"), LyricLine(at: 20, text: "b")]))
             f.read(["title": "Trial", "artist": "Me", "duration": 200.4, "elapsed": 30.0, "at": t.timeIntervalSince1970, "playing": true])
@@ -407,6 +509,11 @@ import SwiftUI
         m.media.now = Media.Now(title: "Neon Harbor", artist: "Kavi Rao", duration: 9, playing: true); shot("27-count-song"); m.media.now = nil
         m.notice = Notice(text: "Anna Berg", detail: "Are you coming tonight?", icon: chat, from: "Anna Berg", app: "Messages", count: 3); shot("28-count-words")
         m.notice = Notice(text: "Lunch", detail: "In ten minutes", icon: chat, app: "Calendar", count: 1200); shot("29-count-many")
+        m.notice = nil
+        m.letter = Letter(app: "WhatsApp", title: "Anna Berg", text: "Are you coming tonight? We are at the place by the river from eight, and there is a seat for you. Bring the book if you still have it.", icon: chat, from: "Anna Berg"); m.open = true; m.reading = true; shot("32-letter")
+        m.letter = Letter(app: "WhatsApp", title: "WhatsApp", text: "New message", icon: chat); shot("33-letter-bare"); m.open = false; m.reading = false; m.letter = nil; wait(0.5)
+        for (n, h) in [("wifi", Hud(kind: .wifi, text: "Connected", link: true)), ("wifi-lost", Hud(kind: .wifi, muted: true, text: "Disconnected", link: true)), ("bluetooth", Hud(kind: .bluetooth, text: "On")), ("bluetooth-lost", Hud(kind: .bluetooth, muted: true, text: "Disconnected", link: true)), ("airdrop", Hud(kind: .airdrop, text: "Received", link: true)), ("airdrop-off", Hud(kind: .airdrop, muted: true, text: "Off"))] { m.hud = h; shot("21-link-" + n, after: 0.45) }
+        m.hud = nil; wait(0.4)
         m.notice = Notice(text: "Call mum"); shot("05-notice"); m.notice = nil
         let mail = NSWorkspace.shared.icon(forFile: "/System/Applications/Messages.app")
         m.notice = Notice(text: "Anna", detail: "Are you coming tonight?", icon: mail); shot("24-message")
@@ -417,6 +524,9 @@ import SwiftUI
         shot("06-song")
         for b in Beat.allCases { m.config.beat = b; shot("60-" + b.rawValue, after: b == .bars ? 0.9 : 0.3) }
         m.config.beat = .bars
+        m.media.read(["title": "Neon Harbor", "artist": "Kavi Rao", "playing": true, "artId": "x"]); m.media.art = art
+        m.media.read(["title": "Neon Harbor", "artist": "Kavi Rao", "playing": false, "artId": "y"]); m.media.art = art; shot("61-paused")
+        m.media.now = Media.Now(title: "Neon Harbor", artist: "Kavi Rao", duration: 212, elapsed: 102, at: Date(), playing: true)
         m.media.lines = parseLRC("[01:30]This is the line being sung right now\n[02:55]Next"); m.config.lyrics = true; shot("07-lyric")
         m.media.lines = [LyricLine(at: 0, text: "മലരേ നിന്നെ കാണാതിരുന്നാൽ മിഴിവേകിയ നിറമെല്ലാം മായുന്ന പോലെ")]; shot("51-malayalam")
         m.media.lines = [LyricLine(at: 100, text: "Don't let him in, don't let him in, don't, don't let him in tonight, my love"), LyricLine(at: 108, text: "Next")]

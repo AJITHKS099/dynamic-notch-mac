@@ -3,12 +3,14 @@ import NotchCore
 import SwiftUI
 
 struct Hud: Equatable {
-    enum Kind { case volume, brightness, mic, focus, power, low, saver, wifi, headphones }
+    enum Kind { case volume, brightness, mic, focus, power, low, saver, wifi, headphones, bluetooth, airdrop }
     var kind: Kind
     var level: Double = 0
     var muted = false
     /// Said on the right instead of a meter, for what is only on or off.
     var text: String?
+    /// Says that something came or went, not that it was switched.
+    var link = false
     var icon: String {
         switch kind {
         case .brightness: level < 0.5 ? "sun.min.fill" : "sun.max.fill"
@@ -18,7 +20,10 @@ struct Hud: Equatable {
         case .power: muted ? "powerplug" : "bolt.fill"
         case .low: "battery.25percent"
         case .saver: "leaf.fill"
-        case .wifi: muted ? "wifi.slash" : "wifi"
+        case .wifi: muted ? link ? "wifi.exclamationmark" : "wifi.slash" : "wifi"
+        // Apple keeps the Bluetooth sign out of its symbols.
+        case .bluetooth: "bluetooth"
+        case .airdrop: "dot.radiowaves.left.and.right"
         case .headphones: "headphones"
         }
     }
@@ -29,6 +34,7 @@ struct Hud: Equatable {
         case .saver where !muted: .yellow
         case .low: .red
         case .mic where muted: .red
+        case .wifi where link && !muted, .bluetooth where !muted, .airdrop where !muted: Color(red: 0.35, green: 0.65, blue: 1)
         default: .white
         }
     }
@@ -57,10 +63,29 @@ struct Notice: Equatable {
     @Published var place: NotchPlace
     @Published var open = false
     @Published var hud: Hud?
-    @Published var tab: Tab { didSet { if tab != oldValue { config.tab = tab } } }
+    /// The one the person chose last is remembered. One that opened by itself is not.
+    @Published var tab: Tab { didSet { (reading, timerSide) = (false, false); if !byItself, config.tab != tab { config.tab = tab } } }
+    private var byItself = false
+    /// The widgets begin with their second side, where the timer is.
+    var timerSide = false
+    /// The last message, and whether the open notch shows it at the moment.
+    @Published var letter: Letter?
+    @Published var reading = false
+    /// For the mouse: what runs comes first, as it is what the closed notch shows. Otherwise the page that was chosen last.
+    func arrive() {
+        byItself = true
+        defer { byItself = false }
+        if widgets.timerEnd != nil, tabs.contains(.widgets) { tab = .widgets; timerSide = true }
+        else if media.now?.playing == true, tabs.contains(.music) { tab = .music }
+        else { tab = config.tab }
+    }
     @Published var settings = false
-    /// A fullscreen app is on show. The notch stays plain then, but the mouse still opens it.
+    /// A fullscreen app is on show, and which one. What comes from that very app is not told again beside it.
     @Published var full = false
+    @Published var fullApp = ""
+    func inFront(_ bundle: String?) -> Bool { full && bundle.map { isSameApp($0, as: fullApp) } == true }
+    /// The song is worth showing beside the notch.
+    var song: Bool { (media.now?.playing == true || media.resting) && !inFront(media.now?.app) }
     @Published var config: Config { didSet { if config != oldValue { saveSoon() } } }
     @Published var allowed = false
     /// A line that slides out below the closed notch, such as a reminder.
@@ -93,7 +118,7 @@ struct Notice: Equatable {
     static let panel = CGSize(width: 500, height: 236)
     /// The black shape's body right now.
     var body: CGSize {
-        if open { return CGSize(width: Self.panel.width, height: place.notch.height + (settings ? Self.panel.height : height(tab))) }
+        if open { return CGSize(width: Self.panel.width, height: place.notch.height + (settings ? Self.panel.height : reading && letter != nil ? 108 : height(tab))) }
         if hud != nil { return place.wide }
         if notice?.bare == true { return place.wide }
         if let n = notice { return CGSize(width: max(place.wide.width, 340), height: place.notch.height + n.height) }
@@ -103,11 +128,12 @@ struct Notice: Equatable {
     @Published var gaps: (left: CGFloat, right: CGFloat)?
     /// How far the resting notch reaches out on each side. Less where words are in the way.
     var sides: (left: CGFloat, right: CGFloat) {
-        guard config.wings, !full else { return (0, 0) }
-        let song = media.now?.playing == true, timer = widgets.timerEnd != nil
+        guard config.wings else { return (0, 0) }
+        let song = song, timer = widgets.timerEnd != nil
         func fit(_ want: CGFloat, _ least: CGFloat, _ room: CGFloat?) -> CGFloat {
             // Where the menus end is not known without the permission, so it stays short.
-            let r = room ?? (sample ? want : 40), x = min(want, r)
+            // Over a fullscreen app there are no menus beside the notch.
+            let r = full ? want : room ?? (sample ? want : 40), x = min(want, r)
             return x >= least ? x : 0
         }
         return (fit(song || timer ? 40 : 0, 28, gaps?.left), fit(timer ? 48 : song ? 40 : 0, song && !timer ? 28 : 38, gaps?.right))
@@ -118,7 +144,7 @@ struct Notice: Equatable {
     /// A window lies where the lyrics would be, so they fold away.
     @Published var covered = false
     static let lyricBar: CGFloat = 24
-    var singing: Bool { config.lyrics && !covered && sides.left > 0 && media.now?.playing == true && !media.lines.isEmpty }
+    var singing: Bool { config.lyrics && !full && !covered && sides.left > 0 && media.now?.playing == true && !media.lines.isEmpty }
     var rest: CGSize {
         let s = sides, r = place.resting(left: s.left, right: s.right)
         return CGSize(width: r.width, height: r.height + (singing ? Self.lyricBar : 0))

@@ -43,7 +43,7 @@ struct RootView: View {
                     VStack(spacing: 0) {
                         if let h = model.hud { HudView(hud: h, notch: n, wing: model.place.wing) } else { TabBar(model: model, agents: model.agents, calls: model.calls) }
                         Group {
-                            if model.settings { SettingsView(island: island, model: model) } else { Page(model: model) }
+                            if model.settings { SettingsView(island: island, model: model) } else if model.reading, let l = model.letter { LetterPage(letter: l) { island.openLetter() } } else { Page(model: model) }
                         }
                         .padding(EdgeInsets(top: 8, leading: 14, bottom: 13, trailing: 14))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -133,7 +133,9 @@ struct HudView: View {
     var body: some View {
         let v = hud.muted ? 0 : hud.level
         HStack(spacing: 0) {
-            Image(systemName: hud.icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(hud.tint).contentTransition(.symbolEffect(.replace)).frame(width: wing)
+            Group {
+                if hud.link || hud.kind == .bluetooth || hud.kind == .airdrop { LinkSign(hud: hud).id("\(hud.kind)\(hud.text ?? "")") } else { Image(systemName: hud.icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(hud.tint).contentTransition(.symbolEffect(.replace)) }
+            }.frame(width: wing)
             Spacer(minLength: 0)
             Group { if let t = hud.text { Text(t).font(.system(size: 11, weight: .semibold)).foregroundStyle(hud.tint).lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 5).frame(width: wing) } else { HStack(spacing: 6) {
                 Capsule().fill(.white.opacity(0.22)).frame(width: 30, height: 5)
@@ -146,6 +148,44 @@ struct HudView: View {
     }
 }
 
+/// Two bars that drop in and come to rest. A little later than the pause, since some players stop for a blink between songs.
+struct PauseSign: View {
+    let size: CGFloat
+    @State private var there = false
+    var body: some View {
+        HStack(spacing: size * 0.28) {
+            ForEach(0..<2, id: \.self) { i in
+                Capsule().frame(width: size * 0.26, height: size).scaleEffect(y: there ? 1 : 0.15).offset(y: there ? 0 : -size * 0.5)
+                    .animation(.spring(response: 0.42, dampingFraction: 0.5).delay(0.25 + Double(i) * 0.09), value: there)
+            }
+        }.opacity(there ? 1 : 0).animation(.easeOut(duration: 0.15).delay(0.25), value: there).onAppear { there = true }
+    }
+}
+
+/// Wi-Fi, Bluetooth and AirDrop: rings go out when something connects. When it goes, the sign sinks and fades.
+struct LinkSign: View {
+    let hud: Hud
+    @State private var moved = false
+    var body: some View {
+        ZStack {
+            if !hud.muted {
+                ForEach(0..<2, id: \.self) { i in
+                    Circle().stroke(hud.tint, lineWidth: 1.4).frame(width: 30, height: 30).scaleEffect(moved ? 1 : 0.35).opacity(moved ? 0 : 0.9)
+                        .animation(.easeOut(duration: 0.9).delay(0.15 + Double(i) * 0.35), value: moved)
+                }
+            }
+            Group {
+                if hud.kind == .bluetooth, let i = NSImage(named: NSImage.bluetoothTemplateName) { Image(nsImage: i).renderingMode(.template).resizable().scaledToFit().frame(height: 16) }
+                else { Image(systemName: hud.icon).symbolRenderingMode(.monochrome).font(.system(size: 14, weight: .semibold)) }
+            }
+            .foregroundStyle(hud.tint)
+            .scaleEffect(hud.muted ? (moved ? 0.85 : 1.1) : (moved ? 1 : 0.4)).opacity(hud.muted && moved ? 0.5 : 1).offset(y: hud.muted && moved ? 1.5 : 0)
+            .animation(.spring(response: 0.45, dampingFraction: 0.55).delay(0.1), value: moved)
+        }
+        .onAppear { moved = true }
+    }
+}
+
 /// What stays beside the notch: the cover and a wave, or a running timer. Nothing otherwise.
 struct Wings: View {
     @ObservedObject var model: Model
@@ -153,10 +193,10 @@ struct Wings: View {
     @ObservedObject var w: Widgets
     var body: some View {
         // The places keep their size on the way back in, when the sides are already none.
-        let side = model.sides, playing = media.now?.playing == true, out = side.left + side.right > 0
+        let side = model.sides, playing = model.song, out = side.left + side.right > 0
         HStack(spacing: 0) {
             Group {
-                if w.timerEnd != nil, !playing { Image(systemName: "timer").font(.system(size: 13, weight: .semibold)).foregroundStyle(.orange) } else { Art(image: media.art, size: 20, app: media.now?.bundle) }
+                if w.timerEnd != nil, !playing { Image(systemName: "timer").font(.system(size: 13, weight: .semibold)).foregroundStyle(.orange) } else { Art(image: media.art, size: 20, app: media.now?.bundle).opacity(media.resting ? 0.55 : 1).overlay { if media.resting, w.timerEnd != nil { PauseSign(size: 11) } }.animation(.easeOut(duration: 0.25), value: media.resting) }
             }.frame(width: side.left > 0 ? side.left : 40).opacity(out && side.left == 0 ? 0 : 1)
             Spacer(minLength: 0)
             Group {
@@ -165,7 +205,7 @@ struct Wings: View {
                         let n = Int(max(e.timeIntervalSince(t.date), 0).rounded(.up))
                         Text(String(format: "%d:%02d", n / 60, n % 60)).font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(.orange)
                     }
-                } else { Beats(style: model.config.beat, on: playing, tint: media.tint).frame(width: 22, height: 15) }
+                } else if media.resting { PauseSign(size: 14).foregroundStyle(media.tint) } else { Beats(style: model.config.beat, on: playing, tint: media.tint).frame(width: 22, height: 15) }
             }.frame(width: side.right > 0 ? side.right : 40).opacity(out && side.right == 0 ? 0 : 1)
         }.frame(height: model.place.notch.height)
     }
@@ -207,7 +247,7 @@ struct TabBar: View {
     private func row(_ t: [Tab], gear: Bool) -> some View {
         HStack(spacing: 2) {
             ForEach(t) { x in
-                button(x.icon, x.name, tint: x != .calls ? .white : calls.muted ? .red : calls.mic || calls.camera ? .green : .white, on: !model.settings && model.tab == x, dot: x == .agents && model.shown(agents.all).contains { $0.mood == .needs }) { model.settings = false; model.tab = x }
+                button(x.icon, x.name, tint: x != .calls ? .white : calls.muted ? .red : calls.mic || calls.camera ? .green : .white, on: !model.settings && !model.reading && model.tab == x, dot: x == .agents && model.shown(agents.all).contains { $0.mood == .needs }) { model.settings = false; model.tab = x }
             }
             if gear { button("gearshape.fill", "Settings", on: model.settings, dot: !model.allowed) { model.settings.toggle() } }
         }.frame(maxWidth: .infinity)

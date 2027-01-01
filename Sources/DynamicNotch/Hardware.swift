@@ -209,7 +209,7 @@ enum MenuBar {
 extension Signals {
     static func read() -> Signals {
         let p = Power.read()
-        return Signals(plugged: p?.plugged, battery: p?.level, saver: ProcessInfo.processInfo.isLowPowerModeEnabled, micOff: Sound.mic.isMuted || Sound.mic.level == 0, wifi: Radio.wifi)
+        return Signals(plugged: p?.plugged, battery: p?.level, saver: ProcessInfo.processInfo.isLowPowerModeEnabled, micOff: Sound.mic.isMuted || Sound.mic.level == 0, wifi: Radio.wifi, link: WifiLink.shared.connected, bluetooth: Radio.asksBluetooth ? Radio.bluetooth : nil, airdrop: AirDrop.mode)
     }
 }
 

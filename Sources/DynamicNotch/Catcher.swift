@@ -63,6 +63,7 @@ final class Catcher: @unchecked Sendable {
         if attribute(u, "com.apple.quarantine").map({ fromAirDrop(String(decoding: $0, as: UTF8.self)) }) == true { return false }
         return wanted(u)
     }
+    static func isAirDrop(_ u: URL) -> Bool { attribute(u, "com.apple.quarantine").map { fromAirDrop(String(decoding: $0, as: UTF8.self)) } == true }
     private static func attribute(_ u: URL, _ name: String) -> Data? {
         let n = getxattr(u.path, name, nil, 0, 0, 0)
         guard n > 0 else { return nil }
@@ -78,6 +79,7 @@ final class Catcher: @unchecked Sendable {
         let there = files.filter { FileManager.default.fileExists(atPath: $0.path) }
         guard !there.isEmpty, let s = NSSharingService(named: .sendViaAirDrop), s.canPerform(withItems: there) else { return NSSound.beep() }
         service = s
+        s.delegate = AirDropWatch.shared
         // Its window would open below the panel.
         (NSApp.delegate as? Island)?.setOpen(false)
         NSApp.activate(ignoringOtherApps: true)

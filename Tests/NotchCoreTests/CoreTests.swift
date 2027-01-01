@@ -17,7 +17,8 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(MediaKey.decode(data1: 0x000A00)?.down, true)
         XCTAssertEqual(MediaKey.decode(data1: 0x030B00)?.key, .brightnessDown)
         XCTAssertEqual(MediaKey.decode(data1: 0x030B00)?.down, false)
-        XCTAssertNil(MediaKey.decode(data1: 0x100A00), "play is not ours")
+        XCTAssertEqual(MediaKey.decode(data1: 0x100A00)?.key, .play)
+        XCTAssertEqual(MediaKey.play.isSkip || MediaKey.play.isVolume, false)
         XCTAssertEqual(MediaKey.decode(data1: 0x110A00)?.key, .next)
         XCTAssertTrue(MediaKey.decode(data1: 0x130A00)?.key.isForward == true && MediaKey.next.isSkip && !MediaKey.mute.isSkip)
         XCTAssertEqual(MediaKey.decode(keyCode: 144), .brightnessUp)
@@ -144,6 +145,15 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(a.changes(to: b), [.power(true)], "no warning while it charges")
         b = a; b.plugged = nil
         XCTAssertEqual(b.changes(to: a), [], "what was unknown is no change")
+        var c = a; c.link = true; c.bluetooth = true; c.airdrop = "Off"
+        XCTAssertEqual(a.changes(to: c), [])
+        b = c; b.link = false
+        XCTAssertEqual(c.changes(to: b), [.link(false)])
+        b.wifi = false
+        XCTAssertEqual(c.changes(to: b), [.wifi(false)], "no network without Wi-Fi goes without saying")
+        XCTAssertEqual(b.changes(to: c), [.wifi(true), .link(true)])
+        b = c; b.bluetooth = false; b.airdrop = "Everyone"
+        XCTAssertEqual(c.changes(to: b), [.bluetooth(false), .airdrop("Everyone")])
     }
     func testFocusLog() {
         var f = FocusLog()
@@ -292,6 +302,33 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(samePerson("José", "jose"))
         XCTAssertFalse(samePerson("Anna", "Anna Berg"))
         XCTAssertFalse(samePerson("", ""))
+    }
+    func testPlayerButtons() {
+        XCTAssertEqual(PlayerCommand.play.fits("Pause keyboard shortcut k"), 2)
+        XCTAssertEqual(PlayerCommand.play.fits("Play (k)"), 2)
+        XCTAssertEqual(PlayerCommand.play.fits("Play"), 1)
+        XCTAssertNil(PlayerCommand.play.fits("Play all"))
+        XCTAssertNil(PlayerCommand.play.fits("Playlists"))
+        XCTAssertEqual(PlayerCommand.next.fits("Next keyboard shortcut SHIFT+n"), 2)
+        XCTAssertNil(PlayerCommand.next.fits("Next up"))
+        XCTAssertEqual(PlayerCommand.previous.fits("Previous"), 1)
+    }
+    func testSameApp() {
+        XCTAssertTrue(isSameApp("com.apple.Music", as: "com.apple.music"))
+        XCTAssertTrue(isSameApp("com.google.Chrome", as: "com.google.Chrome.app.abc"))
+        XCTAssertFalse(isSameApp("com.apple.Safari.WebApp.1", as: "com.apple.Safari"))
+        XCTAssertFalse(isSameApp("com.apple.Safari.WebApp.1", as: "com.apple.Safari.WebApp.2"))
+        XCTAssertFalse(isSameApp("", as: ""))
+    }
+    func testStoredNotice() throws {
+        func made(_ r: [String: Any]) throws -> Data { try PropertyListSerialization.data(fromPropertyList: ["date": 100.0, "req": r] as [String: Any], format: .binary, options: 0) }
+        let n = StoredNotice(try made(["titl": "Anna", "subt": "Family", "body": " Hello "]))
+        XCTAssertEqual(n?.title, "Anna")
+        XCTAssertEqual(n?.text, "Family · Hello")
+        XCTAssertEqual(n?.at, Date(timeIntervalSinceReferenceDate: 100))
+        XCTAssertEqual(StoredNotice(try made(["titl": ["KEY", "x"]]))?.title, "KEY")
+        XCTAssertNil(StoredNotice(try made([:])))
+        XCTAssertNil(StoredNotice(Data("x".utf8)))
     }
     func testCaptures() {
         XCTAssertTrue(isCapture("Screenshot 2026-12-30 at 10.00.00.png", own: nil))
