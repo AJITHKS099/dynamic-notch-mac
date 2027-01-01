@@ -11,9 +11,12 @@ import SwiftUI
         var title = "", artist = "", bundle: String?, duration = 0.0, elapsed = 0.0, at = Date(), playing = false
         /// Whether the player itself can skip.
         var next = true, previous = true
+        /// Plays beside the player that macOS names, such as music after a voice message. macOS hands every command to
+        /// that other one, so there is nothing to press here until this one is started again in its own app.
+        var far = false
         func position(_ t: Date) -> Double { (elapsed + (playing ? t.timeIntervalSince(at) : 0)).clamped(0, max(duration, 0.01)) }
     }
-    @Published var now: Now? { didSet { Self.lock.lock(); Self.stuck = now.map { ($0.duration > 0 && !$0.next, $0.duration > 0 && !$0.previous) } ?? (false, false); Self.lock.unlock() } }
+    @Published var now: Now? { didSet { Self.lock.lock(); Self.stuck = now.map { $0.far ? (false, false) : ($0.duration > 0 && !$0.next, $0.duration > 0 && !$0.previous) } ?? (false, false); Self.lock.unlock() } }
     nonisolated(unsafe) private static var stuck = (next: false, previous: false)
     nonisolated private static let lock = NSLock()
     /// Whether the player turns this key away, so that the app has to help. Asked on the key thread.
@@ -79,6 +82,7 @@ import SwiftUI
         n.at = (j["at"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? Date()
         n.playing = j["playing"] as? Bool ?? false
         if !n.playing { n.at = Date() }
+        n.far = j["far"] as? Bool ?? false
         (n.next, n.previous) = (j["next"] as? Bool ?? true, j["previous"] as? Bool ?? true)
         now = n
         let id = j["artId"] as? String
@@ -87,11 +91,12 @@ import SwiftUI
         words(n, raw: t)
     }
     static let browsers = ["brave", "chrome", "chromium", "safari", "firefox", "edgemac", "opera", "vivaldi", "webkit", "thebrowser", "helium", "zen"]
-    func command(_ n: Int) { try? input?.write(contentsOf: Data("c\(n)\n".utf8)) }
+    func command(_ n: Int) { if now?.far == true { return }; try? input?.write(contentsOf: Data("c\(n)\n".utf8)) }
     /// A page that cannot skip is sent to its end, where its own autoplay goes on.
     func next() { if let n = now, !n.next, n.duration > 0 { seek(max(n.duration - 0.3, 0)); if !n.playing { command(0) } } else { command(4) } }
     func previous() { if let n = now, !n.previous, n.duration > 0 { seek(0) } else { command(5) } }
     func seek(_ to: Double) {
+        if now?.far == true { return }
         try? input?.write(contentsOf: Data("s\(to)\n".utf8))
         now?.elapsed = to
         now?.at = Date()

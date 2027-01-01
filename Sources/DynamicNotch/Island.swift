@@ -193,7 +193,7 @@ final class Host<V: View>: NSHostingView<V> {
         if let k = kind, model.config.news, twice(k.rawValue) { return true }
         let app = NSWorkspace.shared.runningApplications.first { $0.localizedName == b.app }?.bundleURL ?? ["/Applications", "/System/Applications", "/System/Applications/Utilities"].map { URL(fileURLWithPath: "\($0)/\(b.app).app") }.first { FileManager.default.fileExists(atPath: $0.path) }
         let icon = app.map { NSWorkspace.shared.icon(forFile: $0.path) }
-        let n = model.config.messagesPrivate ? Notice(text: b.app.isEmpty ? "New message" : b.app, detail: "New message", icon: icon) : Notice(text: b.title.isEmpty ? b.app : b.title, detail: b.text, icon: icon)
+        let n = model.config.messagesPrivate ? Notice(text: b.app.isEmpty ? "New message" : b.app, detail: "New message", icon: icon) : Notice(text: b.title.isEmpty ? b.app : b.title, detail: b.text, icon: icon, from: sender(app: b.app, title: b.title))
         tell(n) {
             // The banner itself knows best where to go. It is gone after a few seconds.
             if !NoticeWatch.press(b), let a = app { NSWorkspace.shared.openApplication(at: a, configuration: NSWorkspace.OpenConfiguration()) }
@@ -268,8 +268,8 @@ final class Host<V: View>: NSHostingView<V> {
             guard let self else { return }
             let typing = self.panel.isKeyWindow && self.panel.firstResponder is NSTextView
             let i = self.inside()
-            let want = self.vanish.hidden ? nil : self.hover.tick(open: self.model.open, inside: i, held: self.model.holds > 0 || typing, now: ProcessInfo.processInfo.systemUptime)
-            if want == true, Spaces.fullscreen || NSEvent.pressedMouseButtons != 0 { return }
+            let want = self.vanish.hidden ? nil : self.hover.tick(open: self.model.open, inside: i, held: self.model.holds > 0 || typing, full: self.model.full, now: ProcessInfo.processInfo.systemUptime)
+            if want == true, NSEvent.pressedMouseButtons != 0 { return }
             if let w = want { self.setOpen(w) }
             if !self.model.open, !i { self.pointer?.invalidate(); self.pointer = nil }
         }

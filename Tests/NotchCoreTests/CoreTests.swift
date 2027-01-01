@@ -61,6 +61,10 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(h.tick(open: true, inside: false, held: false, now: 1))
         XCTAssertEqual(h.tick(open: true, inside: false, held: false, now: 1.25), false)
         XCTAssertNil(h.tick(open: true, inside: false, held: true, now: 9), "typing")
+        var f = Hover()
+        XCTAssertNil(f.tick(open: false, inside: true, held: false, full: true, now: 0))
+        XCTAssertNil(f.tick(open: false, inside: true, held: false, full: true, now: 0.2), "on the way to the menu bar")
+        XCTAssertEqual(f.tick(open: false, inside: true, held: false, full: true, now: 0.3), true)
     }
     func testClipsAndLyrics() {
         XCTAssertEqual(classify("https://a.b/c"), .link)
@@ -273,6 +277,18 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(noticeApp("Script Editor, Notch test, Subtitle here, Text", title: "Notch test"), "Script Editor")
         XCTAssertEqual(noticeApp("Mail, Hello, there, Text", title: "Hello, there"), "Mail")
         XCTAssertEqual(noticeApp("Messages", title: ""), "Messages")
+    }
+    func testSenders() {
+        XCTAssertEqual(sender(app: "WhatsApp", title: "Anna Berg"), "Anna Berg")
+        XCTAssertEqual(sender(app: "\u{200E}WhatsApp", title: "\u{2068}Anna\u{2069} (3 messages)"), "Anna")
+        XCTAssertNil(sender(app: "WhatsApp", title: "WhatsApp"))
+        XCTAssertNil(sender(app: "Calendar", title: "Lunch"))
+        XCTAssertEqual(initials("Anna Karin Berg"), "AK")
+        XCTAssertEqual(initials("🌸 Mum"), "M")
+        XCTAssertEqual(initials("+91 98765 43210"), "")
+        XCTAssertTrue(samePerson("José", "jose"))
+        XCTAssertFalse(samePerson("Anna", "Anna Berg"))
+        XCTAssertFalse(samePerson("", ""))
     }
     func testCaptures() {
         XCTAssertTrue(isCapture("Screenshot 2026-12-30 at 10.00.00.png", own: nil))

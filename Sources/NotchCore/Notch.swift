@@ -144,16 +144,18 @@ public struct Vanish {
 /// Decides when the mouse opens and closes the panel.
 public struct Hover {
     public static let openAfter = 0.08, closeAfter = 0.2
+    /// Over a fullscreen app the mouse often goes to the top only for the menu bar.
+    public static let openAfterFull = 0.25
     private var since: Double?
     public init() {}
-    public mutating func tick(open: Bool, inside: Bool, held: Bool, now: Double) -> Bool? {
+    public mutating func tick(open: Bool, inside: Bool, held: Bool, full: Bool = false, now: Double) -> Bool? {
         if open == inside || (open && held) {
             since = nil
             return nil
         }
         let t = since ?? now
         since = t
-        guard now - t >= (open ? Self.closeAfter : Self.openAfter) else { return nil }
+        guard now - t >= (open ? Self.closeAfter : full ? Self.openAfterFull : Self.openAfter) else { return nil }
         since = nil
         return !open
     }

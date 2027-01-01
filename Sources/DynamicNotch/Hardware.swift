@@ -146,7 +146,9 @@ enum Radio {
     static func setWifi(_ on: Bool) { try? CWWiFiClient.shared().interface()?.setPower(on) }
     private static let btGet = Private.sym("IOBluetooth", "IOBluetoothPreferenceGetControllerPowerState", (@convention(c) () -> Int32).self)
     private static let btSet = Private.sym("IOBluetooth", "IOBluetoothPreferenceSetControllerPowerState", (@convention(c) (Int32) -> Void).self)
-    static var bluetooth: Bool { btGet?() == 1 }
+    /// macOS ends a program that a shell started when it asks about Bluetooth, so the trial does not.
+    nonisolated(unsafe) static var asksBluetooth = true
+    static var bluetooth: Bool { asksBluetooth && btGet?() == 1 }
     static func setBluetooth(_ on: Bool) { btSet?(on ? 1 : 0) }
 }
 

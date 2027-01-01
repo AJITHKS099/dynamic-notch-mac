@@ -18,7 +18,7 @@ The Windows version is a separate project: https://github.com/AJITHKS099/dynamic
 ## Privacy
 
 It needs **Accessibility** permission to catch the volume and brightness keys. macOS then shows it every key press. It acts only on volume, brightness, next and previous, Control with an arrow, Mission Control and Control-Option-M, and neither stores nor sends any of them.
-The song's title, its artist and whatever else the title names, such as the film or the singers, go to lrclib.net for lyrics, and the city you type goes to open-meteo.com for weather. The sites you save are visited once for their icons, without cookies. With "Messages from other apps" on, it reads the words of each banner through Accessibility, shows them and forgets them. Once a day the app asks GitHub for the newest version, without anything about you; Settings can switch that off. Nothing else leaves the Mac.
+The song's title, its artist and whatever else the title names, such as the film or the singers, go to lrclib.net for lyrics, and the city you type goes to open-meteo.com for weather. The sites you save are visited once for their icons, without cookies. With "Messages from other apps" on, it reads the words of each banner through Accessibility, shows them and forgets them. If you allow Contacts, it looks there for the sender's picture. Once a day the app asks GitHub for the newest version, without anything about you; Settings can switch that off. Nothing else leaves the Mac.
 
 ## Build
 

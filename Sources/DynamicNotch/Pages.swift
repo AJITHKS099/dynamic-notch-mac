@@ -1,4 +1,5 @@
 import AppKit
+import Contacts
 import AVFoundation
 import NotchCore
 import SwiftUI
@@ -39,9 +40,11 @@ struct MusicPage: View {
                     Spacer(minLength: 8)
                     RoundButton(icon: model.config.lyrics ? "quote.bubble.fill" : "quote.bubble", size: 13) { model.config.lyrics.toggle() }
                         .opacity(model.config.lyrics ? 1 : 0.5).help(model.config.lyrics ? "Lyrics on the closed notch: on" : "Lyrics on the closed notch: off")
-                    RoundButton(icon: "backward.fill", size: 14) { media.previous() }.help(n.previous ? "Previous" : "Back to the start")
-                    RoundButton(icon: n.playing ? "pause.fill" : "play.fill", size: 19) { media.command(2) }
-                    RoundButton(icon: "forward.fill", size: 14) { media.next() }.help(n.next ? "Next" : "To the end. This player has no next button, so its autoplay takes over.")
+                    Group {
+                        RoundButton(icon: "backward.fill", size: 14) { media.previous() }.help(n.previous ? "Previous" : "Back to the start")
+                        RoundButton(icon: n.playing ? "pause.fill" : "play.fill", size: 19) { media.command(2) }
+                        RoundButton(icon: "forward.fill", size: 14) { media.next() }.help(n.next ? "Next" : "To the end. This player has no next button, so its autoplay takes over.")
+                    }.disabled(n.far).opacity(n.far ? 0.3 : 1).help(n.far ? "Another app was the last to play, and macOS gives the buttons to that one. Start this again in its own app to use them here." : "")
                 }
                 TimelineView(.animation(minimumInterval: 1 / 60, paused: !n.playing)) { t in
                     let at = n.position(t.date)
@@ -780,6 +783,7 @@ struct SyncLog: View {
 }
 
 struct SettingsView: View {
+    @State private var contacts = Faces.status
     unowned let island: Island
     @ObservedObject var model: Model
     @State private var login = Login.on
@@ -835,6 +839,9 @@ struct SettingsView: View {
                 SyncLog(media: model.media, syncs: model.media.syncs)
                 row("Messages from other apps", !model.allowed ? "Needs the Accessibility permission above." : island.notices.gaveUp ? "This does not work with your version of macOS at the moment, so macOS shows its own banners again. Switch it off and on to try once more." : "Notifications come out of the notch instead of the corner. Click one to open it. They still go to Notification Center, and Do Not Disturb counts. Read on this Mac only, never kept.") { toggle($model.config.messages) }
                 if model.config.messages { row("Hide what they say", "Shows only which app it is.") { toggle($model.config.messagesPrivate) } }
+                if model.config.messages, !model.config.messagesPrivate { row("Pictures of the senders", contacts == .authorized ? "From Contacts, for those with the same name there. Others show their initials." : "Senders show their initials. With Contacts allowed, their pictures.") {
+                    if contacts != .authorized { Pill(text: "Allow", on: true) { Task { if Faces.status == .notDetermined { await Faces.ask() } else { openPane("com.apple.preference.security?Privacy_Contacts") }; contacts = Faces.status } } }
+                } }
                 row("Open sites in", nil) {
                     Menu(browsers.first { $0.id == model.config.browser }?.name ?? "Default browser") {
                         Button("Default browser") { model.config.browser = "" }

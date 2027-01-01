@@ -67,7 +67,12 @@ struct RootView: View {
                                     .foregroundStyle(media.tint)
                             }.frame(height: Model.lyricBar, alignment: .center)
                         }
-                    }.transition(.outOfNotch)
+                    }
+                    .overlay(alignment: .top) {
+                        // Where the wave is otherwise.
+                        if let who = model.notice?.from { FaceView(name: who).frame(height: n.height).offset(x: n.width / 2 + 20).transition(.scale(scale: 0.4).combined(with: .opacity)) }
+                    }
+                    .transition(.outOfNotch)
                 }
             }
             .frame(width: s.width, height: s.height)
@@ -147,7 +152,7 @@ struct Wings: View {
                         Text(String(format: "%d:%02d", n / 60, n % 60)).font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(.orange)
                     }
                 } else { Beats(style: model.config.beat, on: playing, tint: media.tint).frame(width: 22, height: 15) }
-            }.frame(width: side.right > 0 ? side.right : 40).opacity(out && side.right == 0 ? 0 : 1)
+            }.frame(width: side.right > 0 ? side.right : 40).opacity(out && side.right == 0 || model.notice?.from != nil ? 0 : 1)
         }.frame(height: model.place.notch.height)
     }
 }

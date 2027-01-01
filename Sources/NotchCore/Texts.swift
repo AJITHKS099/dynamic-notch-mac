@@ -357,6 +357,24 @@ public func noticeApp(_ about: String, title: String) -> String {
     if !title.isEmpty, let r = about.range(of: ", " + title) { return String(about[..<r.lowerBound]) }
     return about.components(separatedBy: ", ").first ?? ""
 }
+private let messengers = ["whatsapp", "messages", "telegram", "signal", "messenger"]
+/// Who wrote, if the banner is from an app where people write. Nil for all others, and where only the app is named.
+public func sender(app: String, title: String) -> String? {
+    // Some apps put marks for the direction of writing around their names.
+    func plain(_ s: String) -> String { String(String.UnicodeScalarView(s.unicodeScalars.filter { ![0x200E, 0x200F, 0x2068, 0x2069, 0x202A, 0x202C].contains($0.value) })).trimmingCharacters(in: .whitespaces) }
+    let a = plain(app).lowercased()
+    guard messengers.contains(where: { a == $0 || a.hasPrefix($0 + " ") }) else { return nil }
+    // "Anna (3 messages)"
+    let t = plain(plain(title).replacingOccurrences(of: "\\s*\\(\\d+[^)]*\\)$", with: "", options: .regularExpression))
+    return t.isEmpty || t.lowercased() == a ? nil : t
+}
+/// "AK" for "Anna Karin Berg"'s first two words. Empty for a telephone number.
+public func initials(_ name: String) -> String {
+    name.split(whereSeparator: \.isWhitespace).compactMap { $0.first { $0.isLetter } }.prefix(2).map { String($0).uppercased() }.joined()
+}
+public func samePerson(_ a: String, _ b: String) -> Bool {
+    !a.isEmpty && a.compare(b, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) == .orderedSame
+}
 /// Whether one version comes after another: "0.10" after "0.9". Anything that is not plain numbers never does.
 public func isNewer(_ a: String, than b: String) -> Bool {
     func n(_ s: String) -> [Int]? { let p = s.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }; return p.contains { $0 == nil || $0! < 0 } ? nil : p.map { $0! } }

@@ -40,6 +40,7 @@ cat > "$APP/Contents/Info.plist" <<P
 <key>NSCameraUsageDescription</key><string>Shows you your own picture when you press Check in the Calls tab.</string>
 <key>NSDesktopFolderUsageDescription</key><string>Puts new screenshots and recordings on the shelf.</string>
 <key>NSDownloadsFolderUsageDescription</key><string>Puts files that arrive by AirDrop on the shelf.</string>
+<key>NSContactsUsageDescription</key><string>Shows the picture of the person who sends you a message.</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Switches Bluetooth on and off.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Sends files to your phone and receives files from it.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>

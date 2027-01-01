@@ -39,6 +39,8 @@ struct Notice: Equatable {
     var text: String
     var detail = ""
     var icon: NSImage?
+    /// Who wrote. The picture stands right of the notch.
+    var from: String?
     /// The words of a longer message take two lines.
     var height: CGFloat {
         if detail.isEmpty { return 38 }
@@ -52,7 +54,7 @@ struct Notice: Equatable {
     @Published var hud: Hud?
     @Published var tab: Tab { didSet { if tab != oldValue { config.tab = tab } } }
     @Published var settings = false
-    /// A fullscreen app is on show. The notch keeps to itself then.
+    /// A fullscreen app is on show. The notch stays plain then, but the mouse still opens it.
     @Published var full = false
     @Published var config: Config { didSet { if config != oldValue { saveSoon() } } }
     @Published var allowed = false

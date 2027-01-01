@@ -15,6 +15,7 @@ import SwiftUI
         var bad = 0
         func check(_ ok: Bool, _ what: String) { print(ok ? "PASS" : "FAIL", what); if !ok { bad += 1 } }
         NSApp.finishLaunching()
+        Radio.asksBluetooth = false
         let i = Island(), m = i.model
         m.config.welcomed = true
         i.mouse = { CGPoint(x: 100, y: 100) }
@@ -182,10 +183,19 @@ import SwiftUI
         i.mouse = { CGPoint(x: m.place.screen.midX, y: m.place.screen.maxY - 5) }
         i.track()
         wait(0.6)
-        if Spaces.fullscreen { check(!m.open, "the mouse does not open it over a fullscreen app") } else { check(m.open && !i.panel.ignoresMouseEvents, "the mouse opens it") }
+        check(m.open && !i.panel.ignoresMouseEvents, "the mouse opens it")
         i.mouse = { CGPoint(x: 100, y: 100) }
         wait(0.7)
         check(!m.open && i.panel.ignoresMouseEvents, "and leaving closes it")
+        // Set once a second from what is on show, so it is set again right before.
+        i.mouse = { CGPoint(x: m.place.screen.midX, y: m.place.screen.maxY - 5) }
+        m.full = true; i.track()
+        for _ in 0..<12 { m.full = true; wait(0.05) }
+        check(m.open, "it opens over a fullscreen app too")
+        i.mouse = { CGPoint(x: 100, y: 100) }
+        wait(0.7)
+        m.full = Spaces.fullscreen
+        check(!m.open, "and closes there")
 
         var words: [LyricLine] = [], end = false
         Task {
@@ -220,6 +230,9 @@ import SwiftUI
         m.config.lyrics = false
         do {
             let f = Media(), t = Date()
+            f.read(["title": "Song", "artist": "Me", "elapsed": 5.0, "at": t.timeIntervalSince1970, "playing": true, "far": true])
+            f.seek(50)
+            check(f.now?.far == true && f.now?.elapsed == 5, "music beside another player shows, and its place is not moved in vain")
             f.now = Media.Now(title: "Trial", artist: "Me", duration: 200, elapsed: 30, at: t, playing: true)
             f.syncs.add(Sync(song: Syncs.key("Trial", "Me", 200), title: "Trial", artist: "Me", shift: 0, lines: [LyricLine(at: 10, text: "a"), LyricLine(at: 20, text: "b")]))
             f.read(["title": "Trial", "artist": "Me", "duration": 200.4, "elapsed": 30.0, "at": t.timeIntervalSince1970, "playing": true])
@@ -368,7 +381,10 @@ import SwiftUI
         m.hud = Hud(kind: .volume, level: 0.4, muted: true); shot("03-muted")
         m.hud = Hud(kind: .brightness, level: 1); shot("04-brightness")
         for (n, h) in [("focus", Hud(kind: .focus, text: "On")), ("charging", Hud(kind: .power, level: 0.64)), ("headphones", Hud(kind: .headphones, level: 0.8)), ("connected", Hud(kind: .headphones, text: "Connected")), ("mic", Hud(kind: .mic, muted: true, text: "Off")), ("unplugged", Hud(kind: .power, muted: true, text: "Unplugged"))] { m.hud = h; shot("20-" + n) }
-        m.hud = nil; m.notice = Notice(text: "Call mum"); shot("05-notice"); m.notice = nil
+        m.hud = nil; m.notice = Notice(text: "Anna Berg", detail: "Are you coming tonight?", icon: NSWorkspace.shared.icon(forFile: "/System/Applications/Messages.app"), from: "Anna Berg"); shot("26-sender")
+        m.media.now = Media.Now(title: "Neon Harbor", artist: "Kavi Rao", duration: 9, playing: true); shot("27-sender-song"); m.media.now = nil
+        m.notice = Notice(text: "+91 98765 43210", detail: "Hello", from: "+91 98765 43210"); shot("28-sender-number")
+        m.notice = Notice(text: "Call mum"); shot("05-notice"); m.notice = nil
         let mail = NSWorkspace.shared.icon(forFile: "/System/Applications/Messages.app")
         m.notice = Notice(text: "Anna", detail: "Are you coming tonight?", icon: mail); shot("24-message")
         m.notice = Notice(text: "Anna", detail: "Are you coming tonight? We are at the place by the river from eight, and there is a seat for you.", icon: mail); shot("25-message-long"); m.notice = nil
